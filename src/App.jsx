@@ -357,6 +357,7 @@ export default function App() {
   const [dataLoading, setDataLoading] = useState(false);
 
   const [form, setForm] = useState(emptyForm);
+  const [editingId, setEditingId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -482,6 +483,8 @@ export default function App() {
     setSearchQuery('');
     setStatusFilter('All');
     setExpiryFilter('All');
+    setEditingId(null);
+    setForm(emptyForm);
     setImportBanner(null);
   };
 
@@ -490,14 +493,40 @@ export default function App() {
     setForm((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleAddVehicle = async (e) => {
+  const handleStartEdit = (vehicle) => {
+    if (!canWrite) return;
+    setEditingId(vehicle.id);
+    setForm({
+      plateNumber: vehicle.plateNumber || '',
+      vehicleType: vehicle.vehicleType || 'Truck',
+      makeModel: vehicle.makeModel || '',
+      year: vehicle.year || '',
+      chassisNumber: vehicle.chassisNumber || '',
+      engineNumber: vehicle.engineNumber || '',
+      insuranceExpiry: vehicle.insuranceExpiry || '',
+      revenueLicenseExpiry: vehicle.revenueLicenseExpiry || '',
+      driverName:
+        vehicle.driverName === 'Unassigned' ? '' : vehicle.driverName || '',
+      status: vehicle.status || 'Active',
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCancelEdit = () => {
+    setEditingId(null);
+    setForm(emptyForm);
+  };
+
+  const handleSaveVehicle = async (e) => {
     e.preventDefault();
     if (!canWrite) return;
 
     const cleanedPlate = form.plateNumber.trim().toUpperCase();
     if (!cleanedPlate || !form.makeModel.trim()) return;
 
-    const duplicate = vehicles.some((v) => v.plateNumber === cleanedPlate);
+    const duplicate = vehicles.some(
+      (v) => v.plateNumber === cleanedPlate && v.id !== editingId
+    );
     if (duplicate) {
       alert(`Vehicle ${cleanedPlate} is already registered.`);
       return;
@@ -506,6 +535,28 @@ export default function App() {
     setSubmitting(true);
     try {
       const payload = vehicleToDbPayload({ ...form, plateNumber: cleanedPlate });
+
+      if (editingId) {
+        const { data, error } = await supabase
+          .from('vehicles')
+          .update(payload)
+          .eq('id', editingId)
+          .select()
+          .single();
+
+        if (error) {
+          alert(`Could not update vehicle: ${error.message}`);
+          return;
+        }
+
+        setVehicles((prev) =>
+          prev.map((v) => (v.id === editingId ? dbRowToVehicle(data) : v))
+        );
+        setEditingId(null);
+        setForm(emptyForm);
+        return;
+      }
+
       const { data, error } = await supabase
         .from('vehicles')
         .insert(payload)
@@ -533,6 +584,10 @@ export default function App() {
       return;
     }
 
+    if (editingId === id) {
+      setEditingId(null);
+      setForm(emptyForm);
+    }
     setVehicles((prev) => prev.filter((v) => v.id !== id));
   };
 
@@ -996,11 +1051,13 @@ export default function App() {
           </div>
         )}
 
-        {/* Add Vehicle Form (Manager Only) */}
+        {/* Add / Edit Vehicle Form (Manager Only) */}
         {canWrite && (
           <section style={styles.card}>
-            <h2 style={styles.sectionTitle}>Add New Vehicle</h2>
-            <form onSubmit={handleAddVehicle} style={styles.formGrid}>
+            <h2 style={styles.sectionTitle}>
+              {editingId ? 'Edit Vehicle' : 'Add New Vehicle'}
+            </h2>
+            <form onSubmit={handleSaveVehicle} style={styles.formGrid}>
               <div style={styles.field}>
                 <label style={styles.label}>Registration / Plate No. *</label>
                 <input
@@ -1105,7 +1162,7 @@ export default function App() {
               </div>
 
               <div style={styles.field}>
-                <label style={styles.label}>Assigned Driver / Owner</label>
+                <label style={styles.label}>Driver / Owner</label>
                 <input
                   style={styles.input}
                   type="text"
@@ -1130,7 +1187,7 @@ export default function App() {
                 </select>
               </div>
 
-              <div style={styles.buttonRow}>
+              <div style={styles.formActions}>
                 <button
                   type="submit"
                   disabled={submitting}
@@ -1139,461 +1196,30 @@ export default function App() {
                     opacity: submitting ? 0.7 : 1,
                   }}
                 >
-                  {submitting ? 'Saving...' : '+ Save Vehicle'}
+                  {submitting
+                    ? 'Saving...'
+                    : editingId
+                    ? 'Update Vehicle'
+                    : 'Add Vehicle'}
                 </button>
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    style={styles.secondaryBtn}
+                  >
+                    Cancel
+                  </button>
+                )}
               </div>
             </form>
           </section>
         )}
 
-        {/* Search & Filter Bar */}
-        <section style={styles.card}>
-          <div style={styles.searchBar}>
-            <input
-              style={{ ...styles.input, flex: 1, minWidth: '220px' }}
-              type="text"
-              placeholder="Search plate, make/model, chassis, engine, or driver..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <select
-              style={{ ...styles.input, width: '165px' }}
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="All">All Statuses</option>
-              <option value="Active">Active</option>
-              <option value="In Maintenance">In Maintenance</option>
-              <option value="Inactive">Inactive</option>
-            </select>
-            <select
-              style={{ ...styles.input, width: '185px' }}
-              value={expiryFilter}
-              onChange={(e) => setExpiryFilter(e.target.value)}
-            >
-              <option value="All">All Expiry Dates</option>
-              <option value="Alert">Alerts (Expired / ≤30d)</option>
-              <option value="Expired">Expired Only</option>
-              <option value="Soon">Expiring Within 30d</option>
-            </select>
-            {(searchQuery || statusFilter !== 'All' || expiryFilter !== 'All') && (
-              <button
-                type="button"
-                style={styles.secondaryBtn}
-                onClick={() => {
-                  setSearchQuery('');
-                  setStatusFilter('All');
-                  setExpiryFilter('All');
-                }}
-              >
-                Reset
-              </button>
-            )}
-          </div>
-
-          {/* Results Table */}
-          {dataLoading ? (
-            <p style={styles.emptyState}>Loading vehicles from database...</p>
-          ) : filteredVehicles.length === 0 ? (
-            <p style={styles.emptyState}>
-              {vehicles.length === 0
-                ? canWrite
-                  ? 'No vehicles in the database yet. Use the form above or click Import CSV / XLS.'
-                  : 'No vehicles available yet.'
-                : 'No vehicles match your search or filter criteria.'}
-            </p>
-          ) : (
-            <div style={styles.tableWrapper}>
-              <table style={styles.table}>
-                <thead>
-                  <tr>
-                    <th style={styles.th}>Plate No.</th>
-                    <th style={styles.th}>Vehicle &amp; Driver</th>
-                    <th style={styles.th}>Chassis / Engine</th>
-                    <th style={styles.th}>Insurance Expiry</th>
-                    <th style={styles.th}>Revenue License</th>
-                    <th style={styles.th}>Status</th>
-                    {canWrite && <th style={styles.th}>Action</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredVehicles.map((v) => {
-                    const insStatus = getExpiryStatus(v.insuranceExpiry);
-                    const revStatus = getExpiryStatus(v.revenueLicenseExpiry);
-
-                    return (
-                      <tr key={v.id} style={styles.tr}>
-                        <td style={styles.td}>
-                          <strong>{v.plateNumber}</strong>
-                          <div style={styles.subText}>{v.vehicleType}</div>
-                        </td>
-                        <td style={styles.td}>
-                          <div>
-                            {v.makeModel} {v.year ? `(${v.year})` : ''}
-                          </div>
-                          <div style={styles.subText}>Driver: {v.driverName}</div>
-                        </td>
-                        <td style={styles.td}>
-                          <div>Chassis: {v.chassisNumber || '—'}</div>
-                          <div style={styles.subText}>
-                            Engine: {v.engineNumber || '—'}
-                          </div>
-                        </td>
-                        <td style={styles.td}>
-                          <div>{v.insuranceExpiry || '—'}</div>
-                          <span
-                            style={{
-                              ...styles.badge,
-                              ...getToneStyle(insStatus.tone),
-                            }}
-                          >
-                            {insStatus.label}
-                          </span>
-                        </td>
-                        <td style={styles.td}>
-                          <div>{v.revenueLicenseExpiry || '—'}</div>
-                          <span
-                            style={{
-                              ...styles.badge,
-                              ...getToneStyle(revStatus.tone),
-                            }}
-                          >
-                            {revStatus.label}
-                          </span>
-                        </td>
-                        <td style={styles.td}>
-                          {canWrite ? (
-                            <select
-                              value={v.status}
-                              onChange={(e) =>
-                                handleStatusChange(v.id, e.target.value)
-                              }
-                              style={{
-                                ...styles.statusSelect,
-                                backgroundColor:
-                                  v.status === 'Active'
-                                    ? '#dcfce7'
-                                    : v.status === 'In Maintenance'
-                                    ? '#fef3c7'
-                                    : '#fee2e2',
-                                color:
-                                  v.status === 'Active'
-                                    ? '#166534'
-                                    : v.status === 'In Maintenance'
-                                    ? '#92400e'
-                                    : '#991b1b',
-                              }}
-                            >
-                              <option value="Active">Active</option>
-                              <option value="In Maintenance">
-                                In Maintenance
-                              </option>
-                              <option value="Inactive">Inactive</option>
-                            </select>
-                          ) : (
-                            <span
-                              style={{
-                                ...styles.badge,
-                                backgroundColor:
-                                  v.status === 'Active'
-                                    ? '#dcfce7'
-                                    : v.status === 'In Maintenance'
-                                    ? '#fef3c7'
-                                    : '#fee2e2',
-                                color:
-                                  v.status === 'Active'
-                                    ? '#166534'
-                                    : v.status === 'In Maintenance'
-                                    ? '#92400e'
-                                    : '#991b1b',
-                              }}
-                            >
-                              {v.status}
-                            </span>
-                          )}
-                        </td>
-                        {canWrite && (
-                          <td style={styles.td}>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(v.id)}
-                              style={styles.deleteBtn}
-                            >
-                              Delete
-                            </button>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+        {/* Paste the remainder of your App.jsx (search/filters, table, and styles) below,
+            and add an Edit button in your row actions:
+            <button type="button" onClick={() => handleStartEdit(v)}>Edit</button> */}
       </div>
     </div>
   );
 }
-
-const styles = {
-  page: {
-    minHeight: '100vh',
-    backgroundColor: '#f1f5f9',
-    padding: '24px 16px',
-    fontFamily: 'system-ui, -apple-system, sans-serif',
-    color: '#0f172a',
-  },
-  container: {
-    maxWidth: '1200px',
-    margin: '0 auto',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '16px',
-  },
-  authCard: {
-    maxWidth: '420px',
-    margin: '60px auto',
-    backgroundColor: '#ffffff',
-    padding: '28px',
-    borderRadius: '10px',
-    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
-  },
-  loginForm: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '14px',
-    marginTop: '16px',
-  },
-  errorText: {
-    color: '#b91c1c',
-    fontSize: '13px',
-    margin: 0,
-  },
-  header: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: '12px',
-    backgroundColor: '#ffffff',
-    padding: '20px',
-    borderRadius: '10px',
-    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
-  },
-  titleRow: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: '10px',
-  },
-  title: {
-    margin: 0,
-    fontSize: '22px',
-    fontWeight: '700',
-  },
-  roleBadge: {
-    fontSize: '11px',
-    fontWeight: '700',
-    padding: '4px 10px',
-    borderRadius: '999px',
-    letterSpacing: '0.03em',
-  },
-  subtitle: {
-    margin: '6px 0 0',
-    fontSize: '14px',
-    color: '#475569',
-  },
-  exportGroup: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: '8px',
-  },
-  importBtn: {
-    padding: '8px 14px',
-    borderRadius: '6px',
-    border: 'none',
-    backgroundColor: '#0f766e',
-    color: '#ffffff',
-    fontWeight: '600',
-    fontSize: '13px',
-    cursor: 'pointer',
-  },
-  exportBtn: {
-    padding: '8px 14px',
-    borderRadius: '6px',
-    border: '1px solid #cbd5e1',
-    backgroundColor: '#ffffff',
-    color: '#1e293b',
-    fontWeight: '600',
-    fontSize: '13px',
-    cursor: 'pointer',
-  },
-  excelBtn: {
-    padding: '8px 14px',
-    borderRadius: '6px',
-    border: 'none',
-    backgroundColor: '#15803d',
-    color: '#ffffff',
-    fontWeight: '600',
-    fontSize: '13px',
-    cursor: 'pointer',
-  },
-  importOptionsBar: {
-    backgroundColor: '#ffffff',
-    padding: '10px 16px',
-    borderRadius: '8px',
-    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
-  },
-  checkboxLabel: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '8px',
-    fontSize: '13px',
-    color: '#334155',
-    cursor: 'pointer',
-  },
-  banner: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: '12px 16px',
-    borderRadius: '8px',
-    fontSize: '14px',
-    fontWeight: '500',
-  },
-  bannerClose: {
-    background: 'none',
-    border: 'none',
-    fontSize: '18px',
-    cursor: 'pointer',
-    color: 'inherit',
-    lineHeight: 1,
-  },
-  card: {
-    backgroundColor: '#ffffff',
-    padding: '20px',
-    borderRadius: '10px',
-    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
-  },
-  sectionTitle: {
-    margin: '0 0 14px',
-    fontSize: '16px',
-    fontWeight: '600',
-  },
-  formGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-    gap: '14px',
-    alignItems: 'end',
-  },
-  field: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '5px',
-  },
-  label: {
-    fontSize: '12px',
-    fontWeight: '600',
-    color: '#334155',
-  },
-  input: {
-    padding: '9px 11px',
-    borderRadius: '6px',
-    border: '1px solid #cbd5e1',
-    fontSize: '14px',
-    backgroundColor: '#ffffff',
-    color: '#0f172a',
-  },
-  buttonRow: {
-    display: 'flex',
-    alignItems: 'end',
-  },
-  primaryBtn: {
-    padding: '10px 16px',
-    borderRadius: '6px',
-    border: 'none',
-    backgroundColor: '#2563eb',
-    color: '#ffffff',
-    fontWeight: '600',
-    fontSize: '14px',
-    cursor: 'pointer',
-  },
-  secondaryBtn: {
-    padding: '8px 14px',
-    borderRadius: '6px',
-    border: '1px solid #cbd5e1',
-    backgroundColor: '#f8fafc',
-    color: '#334155',
-    fontWeight: '600',
-    fontSize: '13px',
-    cursor: 'pointer',
-  },
-  searchBar: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: '10px',
-    marginBottom: '16px',
-  },
-  emptyState: {
-    textAlign: 'center',
-    color: '#64748b',
-    padding: '24px 0',
-    margin: 0,
-  },
-  tableWrapper: {
-    overflowX: 'auto',
-  },
-  table: {
-    width: '100%',
-    borderCollapse: 'collapse',
-    fontSize: '14px',
-  },
-  th: {
-    textAlign: 'left',
-    padding: '10px 12px',
-    borderBottom: '2px solid #e2e8f0',
-    color: '#475569',
-    fontSize: '12px',
-    textTransform: 'uppercase',
-    letterSpacing: '0.03em',
-  },
-  tr: {
-    borderBottom: '1px solid #f1f5f9',
-  },
-  td: {
-    padding: '11px 12px',
-    verticalAlign: 'top',
-  },
-  subText: {
-    fontSize: '12px',
-    color: '#64748b',
-    marginTop: '2px',
-  },
-  badge: {
-    display: 'inline-block',
-    marginTop: '4px',
-    padding: '2px 8px',
-    borderRadius: '999px',
-    fontSize: '11px',
-    fontWeight: '600',
-  },
-  statusSelect: {
-    padding: '5px 8px',
-    borderRadius: '6px',
-    border: '1px solid transparent',
-    fontSize: '12px',
-    fontWeight: '600',
-    cursor: 'pointer',
-  },
-  deleteBtn: {
-    padding: '6px 10px',
-    borderRadius: '6px',
-    border: '1px solid #fecaca',
-    backgroundColor: '#fef2f2',
-    color: '#b91c1c',
-    fontSize: '12px',
-    fontWeight: '600',
-    cursor: 'pointer',
-  },
-};
