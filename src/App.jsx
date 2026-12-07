@@ -1,6 +1,5 @@
-import { useState, useEffect, useRef } from 'react';
-
-const STORAGE_KEY = 'vehicle_registry_v2';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { supabase } from './supabaseClient';
 
 const EXPORT_HEADERS = [
   'Plate Number',
@@ -18,13 +17,19 @@ const EXPORT_HEADERS = [
   'Added Date',
 ];
 
+function formatDisplayDate(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(`${String(dateStr).slice(0, 10)}T00:00:00`);
+  return Number.isNaN(d.getTime()) ? String(dateStr) : d.toLocaleDateString();
+}
+
 function getExpiryStatus(dateStr) {
   if (!dateStr) return { label: 'Not Set', tone: 'neutral' };
 
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
-  const expiry = new Date(`${dateStr}T00:00:00`);
+  const expiry = new Date(`${String(dateStr).slice(0, 10)}T00:00:00`);
   if (Number.isNaN(expiry.getTime())) {
     return { label: 'Not Set', tone: 'neutral' };
   }
@@ -85,7 +90,7 @@ function buildExportRows(vehicleList) {
       'Revenue License Status': revStatus.label,
       'Driver / Owner': v.driverName || 'Unassigned',
       Status: v.status,
-      'Added Date': v.createdAt || '',
+      'Added Date': formatDisplayDate(v.createdAt),
     };
   });
 }
@@ -167,7 +172,6 @@ function parseSpreadsheetContent(rawText) {
       .filter((r) => r.some((c) => c !== ''));
   }
 
-  // Fallback for tab-separated or comma-separated text
   const firstLine = trimmed.split(/\r?\n/)[0] || '';
   if (firstLine.includes('\t') && !firstLine.includes(',')) {
     return trimmed
@@ -186,14 +190,14 @@ function normalizeHeaderKey(key) {
 }
 
 function normalizeDateInput(val) {
-  if (!val) return '';
+  if (!val) return null;
   const str = String(val).trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
   const parsed = new Date(str);
   if (!Number.isNaN(parsed.getTime())) {
     return parsed.toISOString().slice(0, 10);
   }
-  return '';
+  return null;
 }
 
 function normalizeStatus(val) {
@@ -201,6 +205,38 @@ function normalizeStatus(val) {
   if (s.includes('maint')) return 'In Maintenance';
   if (s.includes('inact')) return 'Inactive';
   return 'Active';
+}
+
+function dbRowToVehicle(row) {
+  return {
+    id: row.id,
+    plateNumber: row.plate_number || '',
+    vehicleType: row.vehicle_type || 'Truck',
+    makeModel: row.make_model || '',
+    year: row.year || '',
+    chassisNumber: row.chassis_number || '',
+    engineNumber: row.engine_number || '',
+    insuranceExpiry: row.insurance_expiry || '',
+    revenueLicenseExpiry: row.revenue_license_expiry || '',
+    driverName: row.driver_name || 'Unassigned',
+    status: row.status || 'Active',
+    createdAt: row.created_at || '',
+  };
+}
+
+function vehicleToDbPayload(v) {
+  return {
+    plate_number: v.plateNumber.trim().toUpperCase(),
+    vehicle_type: v.vehicleType || 'Truck',
+    make_model: v.makeModel.trim(),
+    year: v.year ? String(v.year).trim() : null,
+    chassis_number: v.chassisNumber ? v.chassisNumber.trim().toUpperCase() : null,
+    engine_number: v.engineNumber ? v.engineNumber.trim().toUpperCase() : null,
+    insurance_expiry: normalizeDateInput(v.insuranceExpiry),
+    revenue_license_expiry: normalizeDateInput(v.revenueLicenseExpiry),
+    driver_name: v.driverName ? v.driverName.trim() : 'Unassigned',
+    status: v.status || 'Active',
+  };
 }
 
 function mapRowsToVehicles(matrix) {
@@ -258,15 +294,13 @@ function mapRowsToVehicles(matrix) {
     }
 
     items.push({
-      id: Date.now() + i,
       plateNumber: plate,
       vehicleType:
         colMap.vehicleType !== -1 && row[colMap.vehicleType]
           ? String(row[colMap.vehicleType]).trim()
           : 'Truck',
       makeModel: model,
-      year:
-        colMap.year !== -1 ? String(row[colMap.year] || '').trim() : '',
+      year: colMap.year !== -1 ? String(row[colMap.year] || '').trim() : '',
       chassisNumber:
         colMap.chassisNumber !== -1
           ? String(row[colMap.chassisNumber] || '').trim().toUpperCase()
@@ -277,11 +311,11 @@ function mapRowsToVehicles(matrix) {
           : '',
       insuranceExpiry:
         colMap.insuranceExpiry !== -1
-          ? normalizeDateInput(row[colMap.insuranceExpiry])
+          ? normalizeDateInput(row[colMap.insuranceExpiry]) || ''
           : '',
       revenueLicenseExpiry:
         colMap.revenueLicenseExpiry !== -1
-          ? normalizeDateInput(row[colMap.revenueLicenseExpiry])
+          ? normalizeDateInput(row[colMap.revenueLicenseExpiry]) || ''
           : '',
       driverName:
         colMap.driverName !== -1 && row[colMap.driverName]
@@ -289,7 +323,6 @@ function mapRowsToVehicles(matrix) {
           : 'Unassigned',
       status:
         colMap.status !== -1 ? normalizeStatus(row[colMap.status]) : 'Active',
-      createdAt: new Date().toLocaleDateString(),
     });
   }
 
@@ -310,12 +343,21 @@ const emptyForm = {
 };
 
 export default function App() {
-  const [vehicles, setVehicles] = useState(() => {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [userRole, setUserRole] = useState(null); // 'manager' | 'ops' | null
+  const [roleLoading, setRoleLoading] = useState(false);
+
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [authError, setAuthError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [vehicles, setVehicles] = useState([]);
+  const [dataLoading, setDataLoading] = useState(false);
 
   const [form, setForm] = useState(emptyForm);
+  const [submitting, setSubmitting] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [expiryFilter, setExpiryFilter] = useState('All');
@@ -323,18 +365,135 @@ export default function App() {
   const [importBanner, setImportBanner] = useState(null);
 
   const fileInputRef = useRef(null);
+  const canWrite = userRole === 'manager';
+
+  const loadRoleAndVehicles = useCallback(async (activeSession) => {
+    if (!activeSession?.user) {
+      setUserRole(null);
+      setVehicles([]);
+      return;
+    }
+
+    setRoleLoading(true);
+    setDataLoading(true);
+    setImportBanner(null);
+
+    try {
+      const { data: roleRow, error: roleError } = await supabase
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', activeSession.user.id)
+        .maybeSingle();
+
+      if (roleError) {
+        setUserRole(null);
+        setImportBanner({
+          type: 'warn',
+          text: `Could not verify user role: ${roleError.message}`,
+        });
+        return;
+      }
+
+      const resolvedRole = roleRow?.role || null;
+      setUserRole(resolvedRole);
+
+      if (!resolvedRole) {
+        setVehicles([]);
+        setImportBanner({
+          type: 'warn',
+          text: `No role assigned in user_roles for ${activeSession.user.email}. Contact an administrator.`,
+        });
+        return;
+      }
+
+      const { data: vehicleRows, error: vehiclesError } = await supabase
+        .from('vehicles')
+        .select('*')
+        .order('id', { ascending: false });
+
+      if (vehiclesError) {
+        setImportBanner({
+          type: 'warn',
+          text: `Failed to load vehicles: ${vehiclesError.message}`,
+        });
+        return;
+      }
+
+      setVehicles((vehicleRows || []).map(dbRowToVehicle));
+    } finally {
+      setRoleLoading(false);
+      setDataLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(vehicles));
-  }, [vehicles]);
+    let mounted = true;
+
+    supabase.auth.getSession().then(({ data: { session: initialSession } }) => {
+      if (!mounted) return;
+      setSession(initialSession);
+      setAuthLoading(false);
+      if (initialSession) {
+        loadRoleAndVehicles(initialSession);
+      }
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      setAuthLoading(false);
+      if (nextSession) {
+        loadRoleAndVehicles(nextSession);
+      } else {
+        setUserRole(null);
+        setVehicles([]);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, [loadRoleAndVehicles]);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+    setSigningIn(true);
+
+    try {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: loginEmail.trim(),
+        password: loginPassword,
+      });
+      if (error) {
+        setAuthError(error.message);
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    setLoginPassword('');
+    setSearchQuery('');
+    setStatusFilter('All');
+    setExpiryFilter('All');
+    setImportBanner(null);
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
     setForm((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleAddVehicle = (e) => {
+  const handleAddVehicle = async (e) => {
     e.preventDefault();
+    if (!canWrite) return;
+
     const cleanedPlate = form.plateNumber.trim().toUpperCase();
     if (!cleanedPlate || !form.makeModel.trim()) return;
 
@@ -344,32 +503,56 @@ export default function App() {
       return;
     }
 
-    const newVehicle = {
-      id: Date.now(),
-      plateNumber: cleanedPlate,
-      vehicleType: form.vehicleType,
-      makeModel: form.makeModel.trim(),
-      year: form.year.trim(),
-      chassisNumber: form.chassisNumber.trim().toUpperCase(),
-      engineNumber: form.engineNumber.trim().toUpperCase(),
-      insuranceExpiry: form.insuranceExpiry,
-      revenueLicenseExpiry: form.revenueLicenseExpiry,
-      driverName: form.driverName.trim() || 'Unassigned',
-      status: form.status,
-      createdAt: new Date().toLocaleDateString(),
-    };
+    setSubmitting(true);
+    try {
+      const payload = vehicleToDbPayload({ ...form, plateNumber: cleanedPlate });
+      const { data, error } = await supabase
+        .from('vehicles')
+        .insert(payload)
+        .select()
+        .single();
 
-    setVehicles((prev) => [newVehicle, ...prev]);
-    setForm(emptyForm);
+      if (error) {
+        alert(`Could not save vehicle: ${error.message}`);
+        return;
+      }
+
+      setVehicles((prev) => [dbRowToVehicle(data), ...prev]);
+      setForm(emptyForm);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleDelete = (id) => {
+  const handleDelete = async (id) => {
+    if (!canWrite) return;
+
+    const { error } = await supabase.from('vehicles').delete().eq('id', id);
+    if (error) {
+      alert(`Could not delete vehicle: ${error.message}`);
+      return;
+    }
+
     setVehicles((prev) => prev.filter((v) => v.id !== id));
   };
 
-  const handleStatusChange = (id, newStatus) => {
+  const handleStatusChange = async (id, newStatus) => {
+    if (!canWrite) return;
+
+    const { data, error } = await supabase
+      .from('vehicles')
+      .update({ status: newStatus })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) {
+      alert(`Could not update status: ${error.message}`);
+      return;
+    }
+
     setVehicles((prev) =>
-      prev.map((v) => (v.id === id ? { ...v, status: newStatus } : v))
+      prev.map((v) => (v.id === id ? dbRowToVehicle(data) : v))
     );
   };
 
@@ -515,7 +698,7 @@ export default function App() {
   const handleImportFile = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || !canWrite) return;
 
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.xlsx')) {
@@ -539,35 +722,67 @@ export default function App() {
         return;
       }
 
-      let addedCount = 0;
-      let updatedCount = 0;
+      const existingPlates = new Set(vehicles.map((v) => v.plateNumber));
+      const toInsert = [];
+      const toUpdate = [];
       let skippedDuplicateCount = 0;
 
-      setVehicles((prev) => {
-        const nextList = [...prev];
-        for (const incoming of items) {
-          const existingIdx = nextList.findIndex(
-            (v) => v.plateNumber === incoming.plateNumber
-          );
-
-          if (existingIdx !== -1) {
-            if (overwriteDuplicates) {
-              nextList[existingIdx] = {
-                ...nextList[existingIdx],
-                ...incoming,
-                id: nextList[existingIdx].id,
-              };
-              updatedCount++;
-            } else {
-              skippedDuplicateCount++;
-            }
+      for (const incoming of items) {
+        if (existingPlates.has(incoming.plateNumber)) {
+          if (overwriteDuplicates) {
+            toUpdate.push(vehicleToDbPayload(incoming));
           } else {
-            nextList.unshift(incoming);
-            addedCount++;
+            skippedDuplicateCount++;
           }
+        } else {
+          toInsert.push(vehicleToDbPayload(incoming));
         }
-        return nextList;
-      });
+      }
+
+      let addedCount = 0;
+      let updatedCount = 0;
+
+      if (toInsert.length > 0) {
+        const { data: insertedRows, error: insertErr } = await supabase
+          .from('vehicles')
+          .insert(toInsert)
+          .select();
+
+        if (insertErr) {
+          setImportBanner({
+            type: 'warn',
+            text: `Import failed while inserting: ${insertErr.message}`,
+          });
+          return;
+        }
+        addedCount = (insertedRows || []).length;
+      }
+
+      if (toUpdate.length > 0) {
+        const { data: updatedRows, error: updateErr } = await supabase
+          .from('vehicles')
+          .upsert(toUpdate, { onConflict: 'plate_number' })
+          .select();
+
+        if (updateErr) {
+          setImportBanner({
+            type: 'warn',
+            text: `Import failed while updating duplicates: ${updateErr.message}`,
+          });
+          return;
+        }
+        updatedCount = (updatedRows || []).length;
+      }
+
+      if (addedCount > 0 || updatedCount > 0) {
+        const { data: refreshedRows } = await supabase
+          .from('vehicles')
+          .select('*')
+          .order('id', { ascending: false });
+        if (refreshedRows) {
+          setVehicles(refreshedRows.map(dbRowToVehicle));
+        }
+      }
 
       const parts = [];
       if (addedCount > 0) parts.push(`${addedCount} added`);
@@ -589,15 +804,98 @@ export default function App() {
     }
   };
 
+  if (authLoading) {
+    return (
+      <div style={styles.page}>
+        <div style={styles.authCard}>
+          <p style={styles.subtitle}>Checking session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div style={styles.page}>
+        <div style={styles.authCard}>
+          <h1 style={styles.title}>Vehicle Registry Sign In</h1>
+          <p style={styles.subtitle}>
+            Sign in with your Supabase account to access the fleet registry.
+          </p>
+
+          <form onSubmit={handleLogin} style={styles.loginForm}>
+            <div style={styles.field}>
+              <label style={styles.label}>Email</label>
+              <input
+                style={styles.input}
+                type="email"
+                required
+                autoComplete="email"
+                placeholder="you@company.com"
+                value={loginEmail}
+                onChange={(e) => setLoginEmail(e.target.value)}
+              />
+            </div>
+
+            <div style={styles.field}>
+              <label style={styles.label}>Password</label>
+              <input
+                style={styles.input}
+                type="password"
+                required
+                autoComplete="current-password"
+                placeholder="••••••••"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+              />
+            </div>
+
+            {authError && <p style={styles.errorText}>{authError}</p>}
+
+            <button
+              type="submit"
+              disabled={signingIn}
+              style={{
+                ...styles.primaryBtn,
+                width: '100%',
+                opacity: signingIn ? 0.7 : 1,
+              }}
+            >
+              {signingIn ? 'Signing in...' : 'Sign In'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={styles.page}>
       <div style={styles.container}>
         <header style={styles.header}>
           <div>
-            <h1 style={styles.title}>Vehicle Registry &amp; Search</h1>
+            <div style={styles.titleRow}>
+              <h1 style={styles.title}>Vehicle Registry &amp; Search</h1>
+              <span
+                style={{
+                  ...styles.roleBadge,
+                  backgroundColor: canWrite ? '#dbeafe' : '#f1f5f9',
+                  color: canWrite ? '#1e40af' : '#334155',
+                }}
+              >
+                {roleLoading
+                  ? 'LOADING ROLE...'
+                  : canWrite
+                  ? 'MANAGER (Full Update Access)'
+                  : userRole === 'ops'
+                  ? 'OPS (View & Export Only)'
+                  : 'NO ROLE ASSIGNED'}
+              </span>
+            </div>
             <p style={styles.subtitle}>
-              Total: <strong>{vehicles.length}</strong> | Showing:{' '}
-              <strong>{filteredVehicles.length}</strong> | Expiry Alerts:{' '}
+              {session.user.email} | Total: <strong>{vehicles.length}</strong> |
+              Showing: <strong>{filteredVehicles.length}</strong> | Expiry
+              Alerts:{' '}
               <strong style={{ color: alertCount > 0 ? '#b91c1c' : '#166534' }}>
                 {alertCount}
               </strong>
@@ -605,20 +903,24 @@ export default function App() {
           </div>
 
           <div style={styles.exportGroup}>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv,.xls,text/csv"
-              onChange={handleImportFile}
-              style={{ display: 'none' }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              style={styles.importBtn}
-            >
-              Import CSV / XLS
-            </button>
+            {canWrite && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv,.xls,text/csv"
+                  onChange={handleImportFile}
+                  style={{ display: 'none' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  style={styles.importBtn}
+                >
+                  Import CSV / XLS
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={handleDownloadTemplate}
@@ -650,20 +952,29 @@ export default function App() {
             >
               Download Excel (.xls)
             </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              style={styles.secondaryBtn}
+            >
+              Sign Out
+            </button>
           </div>
         </header>
 
         {/* Import Options & Banner */}
-        <div style={styles.importOptionsBar}>
-          <label style={styles.checkboxLabel}>
-            <input
-              type="checkbox"
-              checked={overwriteDuplicates}
-              onChange={(e) => setOverwriteDuplicates(e.target.checked)}
-            />
-            Overwrite existing vehicles when Plate Number matches on import
-          </label>
-        </div>
+        {canWrite && (
+          <div style={styles.importOptionsBar}>
+            <label style={styles.checkboxLabel}>
+              <input
+                type="checkbox"
+                checked={overwriteDuplicates}
+                onChange={(e) => setOverwriteDuplicates(e.target.checked)}
+              />
+              Overwrite existing vehicles when Plate Number matches on import
+            </label>
+          </div>
+        )}
 
         {importBanner && (
           <div
@@ -685,146 +996,155 @@ export default function App() {
           </div>
         )}
 
-        {/* Add Vehicle Form */}
-        <section style={styles.card}>
-          <h2 style={styles.sectionTitle}>Add New Vehicle</h2>
-          <form onSubmit={handleAddVehicle} style={styles.formGrid}>
-            <div style={styles.field}>
-              <label style={styles.label}>Registration / Plate No. *</label>
-              <input
-                style={styles.input}
-                type="text"
-                name="plateNumber"
-                placeholder="e.g., WP CAA-1234"
-                value={form.plateNumber}
-                onChange={handleChange}
-                required
-              />
-            </div>
+        {/* Add Vehicle Form (Manager Only) */}
+        {canWrite && (
+          <section style={styles.card}>
+            <h2 style={styles.sectionTitle}>Add New Vehicle</h2>
+            <form onSubmit={handleAddVehicle} style={styles.formGrid}>
+              <div style={styles.field}>
+                <label style={styles.label}>Registration / Plate No. *</label>
+                <input
+                  style={styles.input}
+                  type="text"
+                  name="plateNumber"
+                  placeholder="e.g., WP CAA-1234"
+                  value={form.plateNumber}
+                  onChange={handleChange}
+                  required
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Vehicle Type</label>
-              <select
-                style={styles.input}
-                name="vehicleType"
-                value={form.vehicleType}
-                onChange={handleChange}
-              >
-                <option value="Truck">Truck</option>
-                <option value="Van">Van</option>
-                <option value="Car">Car</option>
-                <option value="SUV">SUV</option>
-                <option value="Motorbike">Motorbike</option>
-                <option value="Heavy Machinery">Heavy Machinery</option>
-              </select>
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Vehicle Type</label>
+                <select
+                  style={styles.input}
+                  name="vehicleType"
+                  value={form.vehicleType}
+                  onChange={handleChange}
+                >
+                  <option value="Truck">Truck</option>
+                  <option value="Van">Van</option>
+                  <option value="Car">Car</option>
+                  <option value="SUV">SUV</option>
+                  <option value="Motorbike">Motorbike</option>
+                  <option value="Heavy Machinery">Heavy Machinery</option>
+                </select>
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Make &amp; Model *</label>
-              <input
-                style={styles.input}
-                type="text"
-                name="makeModel"
-                placeholder="e.g., Isuzu Elf / Toyota Hilux"
-                value={form.makeModel}
-                onChange={handleChange}
-                required
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Make &amp; Model *</label>
+                <input
+                  style={styles.input}
+                  type="text"
+                  name="makeModel"
+                  placeholder="e.g., Isuzu Elf / Toyota Hilux"
+                  value={form.makeModel}
+                  onChange={handleChange}
+                  required
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Year</label>
-              <input
-                style={styles.input}
-                type="number"
-                name="year"
-                placeholder="e.g., 2023"
-                min="1980"
-                max="2027"
-                value={form.year}
-                onChange={handleChange}
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Year</label>
+                <input
+                  style={styles.input}
+                  type="number"
+                  name="year"
+                  placeholder="e.g., 2023"
+                  min="1980"
+                  max="2027"
+                  value={form.year}
+                  onChange={handleChange}
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Chassis Number</label>
-              <input
-                style={styles.input}
-                type="text"
-                name="chassisNumber"
-                placeholder="e.g., NKR85-7012345"
-                value={form.chassisNumber}
-                onChange={handleChange}
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Chassis Number</label>
+                <input
+                  style={styles.input}
+                  type="text"
+                  name="chassisNumber"
+                  placeholder="e.g., NKR85-7012345"
+                  value={form.chassisNumber}
+                  onChange={handleChange}
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Engine Number</label>
-              <input
-                style={styles.input}
-                type="text"
-                name="engineNumber"
-                placeholder="e.g., 4JJ1-892341"
-                value={form.engineNumber}
-                onChange={handleChange}
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Engine Number</label>
+                <input
+                  style={styles.input}
+                  type="text"
+                  name="engineNumber"
+                  placeholder="e.g., 4JJ1-892341"
+                  value={form.engineNumber}
+                  onChange={handleChange}
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Insurance Expiry Date</label>
-              <input
-                style={styles.input}
-                type="date"
-                name="insuranceExpiry"
-                value={form.insuranceExpiry}
-                onChange={handleChange}
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Insurance Expiry Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  name="insuranceExpiry"
+                  value={form.insuranceExpiry}
+                  onChange={handleChange}
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Revenue License Expiry Date</label>
-              <input
-                style={styles.input}
-                type="date"
-                name="revenueLicenseExpiry"
-                value={form.revenueLicenseExpiry}
-                onChange={handleChange}
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Revenue License Expiry Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  name="revenueLicenseExpiry"
+                  value={form.revenueLicenseExpiry}
+                  onChange={handleChange}
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Assigned Driver / Owner</label>
-              <input
-                style={styles.input}
-                type="text"
-                name="driverName"
-                placeholder="e.g., Kasun Perera"
-                value={form.driverName}
-                onChange={handleChange}
-              />
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Assigned Driver / Owner</label>
+                <input
+                  style={styles.input}
+                  type="text"
+                  name="driverName"
+                  placeholder="e.g., Kasun Perera"
+                  value={form.driverName}
+                  onChange={handleChange}
+                />
+              </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Status</label>
-              <select
-                style={styles.input}
-                name="status"
-                value={form.status}
-                onChange={handleChange}
-              >
-                <option value="Active">Active</option>
-                <option value="In Maintenance">In Maintenance</option>
-                <option value="Inactive">Inactive</option>
-              </select>
-            </div>
+              <div style={styles.field}>
+                <label style={styles.label}>Status</label>
+                <select
+                  style={styles.input}
+                  name="status"
+                  value={form.status}
+                  onChange={handleChange}
+                >
+                  <option value="Active">Active</option>
+                  <option value="In Maintenance">In Maintenance</option>
+                  <option value="Inactive">Inactive</option>
+                </select>
+              </div>
 
-            <div style={styles.buttonRow}>
-              <button type="submit" style={styles.primaryBtn}>
-                + Save Vehicle
-              </button>
-            </div>
-          </form>
-        </section>
+              <div style={styles.buttonRow}>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  style={{
+                    ...styles.primaryBtn,
+                    opacity: submitting ? 0.7 : 1,
+                  }}
+                >
+                  {submitting ? 'Saving...' : '+ Save Vehicle'}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
 
         {/* Search & Filter Bar */}
         <section style={styles.card}>
@@ -872,10 +1192,14 @@ export default function App() {
           </div>
 
           {/* Results Table */}
-          {filteredVehicles.length === 0 ? (
+          {dataLoading ? (
+            <p style={styles.emptyState}>Loading vehicles from database...</p>
+          ) : filteredVehicles.length === 0 ? (
             <p style={styles.emptyState}>
               {vehicles.length === 0
-                ? 'No vehicles added yet. Use the form above or click Import CSV / XLS.'
+                ? canWrite
+                  ? 'No vehicles in the database yet. Use the form above or click Import CSV / XLS.'
+                  : 'No vehicles available yet.'
                 : 'No vehicles match your search or filter criteria.'}
             </p>
           ) : (
@@ -889,7 +1213,7 @@ export default function App() {
                     <th style={styles.th}>Insurance Expiry</th>
                     <th style={styles.th}>Revenue License</th>
                     <th style={styles.th}>Status</th>
-                    <th style={styles.th}>Action</th>
+                    {canWrite && <th style={styles.th}>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -938,41 +1262,67 @@ export default function App() {
                           </span>
                         </td>
                         <td style={styles.td}>
-                          <select
-                            value={v.status}
-                            onChange={(e) =>
-                              handleStatusChange(v.id, e.target.value)
-                            }
-                            style={{
-                              ...styles.statusSelect,
-                              backgroundColor:
-                                v.status === 'Active'
-                                  ? '#dcfce7'
-                                  : v.status === 'In Maintenance'
-                                  ? '#fef3c7'
-                                  : '#fee2e2',
-                              color:
-                                v.status === 'Active'
-                                  ? '#166534'
-                                  : v.status === 'In Maintenance'
-                                  ? '#92400e'
-                                  : '#991b1b',
-                            }}
-                          >
-                            <option value="Active">Active</option>
-                            <option value="In Maintenance">In Maintenance</option>
-                            <option value="Inactive">Inactive</option>
-                          </select>
+                          {canWrite ? (
+                            <select
+                              value={v.status}
+                              onChange={(e) =>
+                                handleStatusChange(v.id, e.target.value)
+                              }
+                              style={{
+                                ...styles.statusSelect,
+                                backgroundColor:
+                                  v.status === 'Active'
+                                    ? '#dcfce7'
+                                    : v.status === 'In Maintenance'
+                                    ? '#fef3c7'
+                                    : '#fee2e2',
+                                color:
+                                  v.status === 'Active'
+                                    ? '#166534'
+                                    : v.status === 'In Maintenance'
+                                    ? '#92400e'
+                                    : '#991b1b',
+                              }}
+                            >
+                              <option value="Active">Active</option>
+                              <option value="In Maintenance">
+                                In Maintenance
+                              </option>
+                              <option value="Inactive">Inactive</option>
+                            </select>
+                          ) : (
+                            <span
+                              style={{
+                                ...styles.badge,
+                                backgroundColor:
+                                  v.status === 'Active'
+                                    ? '#dcfce7'
+                                    : v.status === 'In Maintenance'
+                                    ? '#fef3c7'
+                                    : '#fee2e2',
+                                color:
+                                  v.status === 'Active'
+                                    ? '#166534'
+                                    : v.status === 'In Maintenance'
+                                    ? '#92400e'
+                                    : '#991b1b',
+                              }}
+                            >
+                              {v.status}
+                            </span>
+                          )}
                         </td>
-                        <td style={styles.td}>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(v.id)}
-                            style={styles.deleteBtn}
-                          >
-                            Delete
-                          </button>
-                        </td>
+                        {canWrite && (
+                          <td style={styles.td}>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(v.id)}
+                              style={styles.deleteBtn}
+                            >
+                              Delete
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -995,157 +1345,201 @@ const styles = {
     color: '#0f172a',
   },
   container: {
-    maxWidth: '1140px',
+    maxWidth: '1200px',
     margin: '0 auto',
     display: 'flex',
     flexDirection: 'column',
     gap: '16px',
   },
+  authCard: {
+    maxWidth: '420px',
+    margin: '60px auto',
+    backgroundColor: '#ffffff',
+    padding: '28px',
+    borderRadius: '10px',
+    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
+  },
+  loginForm: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '14px',
+    marginTop: '16px',
+  },
+  errorText: {
+    color: '#b91c1c',
+    fontSize: '13px',
+    margin: 0,
+  },
   header: {
     display: 'flex',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
-    flexWrap: 'wrap',
     gap: '12px',
+    backgroundColor: '#ffffff',
+    padding: '20px',
+    borderRadius: '10px',
+    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
+  },
+  titleRow: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: '10px',
   },
   title: {
     margin: 0,
-    fontSize: '24px',
-    fontWeight: 700,
+    fontSize: '22px',
+    fontWeight: '700',
+  },
+  roleBadge: {
+    fontSize: '11px',
+    fontWeight: '700',
+    padding: '4px 10px',
+    borderRadius: '999px',
+    letterSpacing: '0.03em',
   },
   subtitle: {
-    margin: '4px 0 0 0',
+    margin: '6px 0 0',
     fontSize: '14px',
     color: '#475569',
   },
   exportGroup: {
     display: 'flex',
-    gap: '8px',
     flexWrap: 'wrap',
+    gap: '8px',
   },
   importBtn: {
-    padding: '9px 14px',
-    backgroundColor: '#0f172a',
-    color: '#ffffff',
-    border: 'none',
+    padding: '8px 14px',
     borderRadius: '6px',
+    border: 'none',
+    backgroundColor: '#0f766e',
+    color: '#ffffff',
+    fontWeight: '600',
     fontSize: '13px',
-    fontWeight: 600,
     cursor: 'pointer',
   },
   exportBtn: {
-    padding: '9px 14px',
-    backgroundColor: '#ffffff',
-    color: '#0f172a',
-    border: '1px solid #cbd5e1',
+    padding: '8px 14px',
     borderRadius: '6px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#ffffff',
+    color: '#1e293b',
+    fontWeight: '600',
     fontSize: '13px',
-    fontWeight: 600,
+    cursor: 'pointer',
   },
   excelBtn: {
-    padding: '9px 14px',
+    padding: '8px 14px',
+    borderRadius: '6px',
+    border: 'none',
     backgroundColor: '#15803d',
     color: '#ffffff',
-    border: 'none',
-    borderRadius: '6px',
+    fontWeight: '600',
     fontSize: '13px',
-    fontWeight: 600,
+    cursor: 'pointer',
   },
   importOptionsBar: {
-    display: 'flex',
-    justifyContent: 'flex-end',
+    backgroundColor: '#ffffff',
+    padding: '10px 16px',
+    borderRadius: '8px',
+    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.06)',
   },
   checkboxLabel: {
     display: 'inline-flex',
     alignItems: 'center',
-    gap: '6px',
+    gap: '8px',
     fontSize: '13px',
     color: '#334155',
     cursor: 'pointer',
   },
   banner: {
-    padding: '10px 14px',
-    borderRadius: '8px',
-    fontSize: '13px',
-    fontWeight: 600,
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: '12px',
+    padding: '12px 16px',
+    borderRadius: '8px',
+    fontSize: '14px',
+    fontWeight: '500',
   },
   bannerClose: {
-    background: 'transparent',
+    background: 'none',
     border: 'none',
     fontSize: '18px',
-    lineHeight: 1,
     cursor: 'pointer',
     color: 'inherit',
+    lineHeight: 1,
   },
   card: {
     backgroundColor: '#ffffff',
-    borderRadius: '10px',
     padding: '20px',
-    boxShadow: '0 1px 3px rgba(0,0,0,0.08)',
+    borderRadius: '10px',
+    boxShadow: '0 1px 3px rgba(0, 0, 0, 0.1)',
   },
   sectionTitle: {
-    margin: '0 0 16px 0',
-    fontSize: '17px',
-    fontWeight: 600,
+    margin: '0 0 14px',
+    fontSize: '16px',
+    fontWeight: '600',
   },
   formGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+    gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
     gap: '14px',
+    alignItems: 'end',
   },
   field: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '6px',
+    gap: '5px',
   },
   label: {
-    fontSize: '13px',
-    fontWeight: 600,
+    fontSize: '12px',
+    fontWeight: '600',
     color: '#334155',
   },
   input: {
-    padding: '9px 12px',
+    padding: '9px 11px',
     borderRadius: '6px',
     border: '1px solid #cbd5e1',
     fontSize: '14px',
-    outline: 'none',
-    backgroundColor: '#fff',
+    backgroundColor: '#ffffff',
     color: '#0f172a',
   },
   buttonRow: {
-    gridColumn: '1 / -1',
     display: 'flex',
-    justifyContent: 'flex-end',
-    marginTop: '4px',
+    alignItems: 'end',
   },
   primaryBtn: {
-    padding: '10px 18px',
+    padding: '10px 16px',
+    borderRadius: '6px',
+    border: 'none',
     backgroundColor: '#2563eb',
     color: '#ffffff',
-    border: 'none',
-    borderRadius: '6px',
+    fontWeight: '600',
     fontSize: '14px',
-    fontWeight: 600,
     cursor: 'pointer',
   },
   secondaryBtn: {
-    padding: '9px 14px',
-    backgroundColor: '#e2e8f0',
-    color: '#1e293b',
-    border: 'none',
+    padding: '8px 14px',
     borderRadius: '6px',
-    fontSize: '14px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#f8fafc',
+    color: '#334155',
+    fontWeight: '600',
+    fontSize: '13px',
     cursor: 'pointer',
   },
   searchBar: {
     display: 'flex',
-    gap: '10px',
     flexWrap: 'wrap',
+    gap: '10px',
     marginBottom: '16px',
+  },
+  emptyState: {
+    textAlign: 'center',
+    color: '#64748b',
+    padding: '24px 0',
+    margin: 0,
   },
   tableWrapper: {
     overflowX: 'auto',
@@ -1160,14 +1554,15 @@ const styles = {
     padding: '10px 12px',
     borderBottom: '2px solid #e2e8f0',
     color: '#475569',
-    fontWeight: 600,
-    whiteSpace: 'nowrap',
+    fontSize: '12px',
+    textTransform: 'uppercase',
+    letterSpacing: '0.03em',
   },
   tr: {
     borderBottom: '1px solid #f1f5f9',
   },
   td: {
-    padding: '10px 12px',
+    padding: '11px 12px',
     verticalAlign: 'top',
   },
   subText: {
@@ -1181,30 +1576,24 @@ const styles = {
     padding: '2px 8px',
     borderRadius: '999px',
     fontSize: '11px',
-    fontWeight: 600,
+    fontWeight: '600',
   },
   statusSelect: {
-    padding: '4px 8px',
-    borderRadius: '999px',
-    border: 'none',
+    padding: '5px 8px',
+    borderRadius: '6px',
+    border: '1px solid transparent',
     fontSize: '12px',
-    fontWeight: 600,
+    fontWeight: '600',
     cursor: 'pointer',
   },
   deleteBtn: {
-    padding: '5px 10px',
-    backgroundColor: '#fee2e2',
+    padding: '6px 10px',
+    borderRadius: '6px',
+    border: '1px solid #fecaca',
+    backgroundColor: '#fef2f2',
     color: '#b91c1c',
-    border: 'none',
-    borderRadius: '5px',
     fontSize: '12px',
-    fontWeight: 600,
+    fontWeight: '600',
     cursor: 'pointer',
-  },
-  emptyState: {
-    textAlign: 'center',
-    color: '#64748b',
-    padding: '24px 0',
-    margin: 0,
   },
 };
