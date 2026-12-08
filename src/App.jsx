@@ -23,6 +23,13 @@ function formatDisplayDate(dateStr) {
   return Number.isNaN(d.getTime()) ? String(dateStr) : d.toLocaleDateString();
 }
 
+function getCurrentMonthYm() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
 function getExpiryStatus(dateStr) {
   if (!dateStr) return { label: 'Not Set', tone: 'neutral' };
 
@@ -106,7 +113,6 @@ function triggerFileDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// Parses RFC-4180 style CSV text (handles quoted commas and escaped quotes)
 function parseCsvText(text) {
   const cleanText = text.replace(/^\uFEFF/, '');
   const rows = [];
@@ -156,7 +162,6 @@ function parseCsvText(text) {
   return rows.filter((r) => r.some((cell) => cell !== ''));
 }
 
-// Parses HTML table (.xls exported by this app) or TSV/CSV text
 function parseSpreadsheetContent(rawText) {
   const trimmed = rawText.trim();
   if (/<table[\s>]/i.test(trimmed)) {
@@ -342,10 +347,27 @@ const emptyForm = {
   status: 'Active',
 };
 
+const emptyFuelForm = {
+  vehicleId: '',
+  fuelDate: new Date().toISOString().slice(0, 10),
+  liters: '',
+  cost: '',
+  odometerKm: '',
+  stationOrNotes: '',
+};
+
+const emptyOdometerForm = {
+  vehicleId: '',
+  readingMonth: getCurrentMonthYm(),
+  odometerKm: '',
+  submittedByName: '',
+  notes: '',
+};
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [userRole, setUserRole] = useState(null); // 'manager' | 'ops' | null
+  const [userRole, setUserRole] = useState(null);
   const [roleLoading, setRoleLoading] = useState(false);
 
   const [loginEmail, setLoginEmail] = useState('');
@@ -353,12 +375,22 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
 
+  const [activeTab, setActiveTab] = useState('vehicles');
   const [vehicles, setVehicles] = useState([]);
+  const [fuelLogs, setFuelLogs] = useState([]);
+  const [odometerReadings, setOdometerReadings] = useState([]);
   const [dataLoading, setDataLoading] = useState(false);
 
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const [fuelForm, setFuelForm] = useState(emptyFuelForm);
+  const [fuelSubmitting, setFuelSubmitting] = useState(false);
+
+  const [odoForm, setOdoForm] = useState(emptyOdometerForm);
+  const [odoSubmitting, setOdoSubmitting] = useState(false);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [expiryFilter, setExpiryFilter] = useState('All');
@@ -366,12 +398,18 @@ export default function App() {
   const [importBanner, setImportBanner] = useState(null);
 
   const fileInputRef = useRef(null);
-  const canWrite = userRole === 'manager';
 
-  const loadRoleAndVehicles = useCallback(async (activeSession) => {
+  const canManageVehicles = userRole === 'manager';
+  const canManageFuel = userRole === 'manager' || userRole === 'supervisor';
+  const canSubmitOdometer =
+    userRole === 'manager' || userRole === 'supervisor' || userRole === 'driver';
+
+  const loadAllData = useCallback(async (activeSession) => {
     if (!activeSession?.user) {
       setUserRole(null);
       setVehicles([]);
+      setFuelLogs([]);
+      setOdometerReadings([]);
       return;
     }
 
@@ -407,20 +445,49 @@ export default function App() {
         return;
       }
 
-      const { data: vehicleRows, error: vehiclesError } = await supabase
-        .from('vehicles')
-        .select('*')
-        .order('id', { ascending: false });
+      const [vehiclesRes, fuelRes, odoRes] = await Promise.all([
+        supabase.from('vehicles').select('*').order('id', { ascending: false }),
+        supabase
+          .from('fuel_logs')
+          .select('*')
+          .order('fuel_date', { ascending: false })
+          .order('id', { ascending: false }),
+        supabase
+          .from('monthly_odometer_readings')
+          .select('*')
+          .order('reading_month', { ascending: false })
+          .order('id', { ascending: false }),
+      ]);
 
-      if (vehiclesError) {
+      if (vehiclesRes.error) {
         setImportBanner({
           type: 'warn',
-          text: `Failed to load vehicles: ${vehiclesError.message}`,
+          text: `Failed to load vehicles: ${vehiclesRes.error.message}`,
         });
         return;
       }
 
-      setVehicles((vehicleRows || []).map(dbRowToVehicle));
+      const mappedVehicles = (vehiclesRes.data || []).map(dbRowToVehicle);
+      setVehicles(mappedVehicles);
+
+      if (!fuelRes.error) {
+        setFuelLogs(fuelRes.data || []);
+      }
+      if (!odoRes.error) {
+        setOdometerReadings(odoRes.data || []);
+      }
+
+      if (mappedVehicles.length > 0) {
+        const firstId = String(mappedVehicles[0].id);
+        setFuelForm((prev) => ({
+          ...prev,
+          vehicleId: prev.vehicleId || firstId,
+        }));
+        setOdoForm((prev) => ({
+          ...prev,
+          vehicleId: prev.vehicleId || firstId,
+        }));
+      }
     } finally {
       setRoleLoading(false);
       setDataLoading(false);
@@ -435,7 +502,7 @@ export default function App() {
       setSession(initialSession);
       setAuthLoading(false);
       if (initialSession) {
-        loadRoleAndVehicles(initialSession);
+        loadAllData(initialSession);
       }
     });
 
@@ -446,10 +513,12 @@ export default function App() {
       setSession(nextSession);
       setAuthLoading(false);
       if (nextSession) {
-        loadRoleAndVehicles(nextSession);
+        loadAllData(nextSession);
       } else {
         setUserRole(null);
         setVehicles([]);
+        setFuelLogs([]);
+        setOdometerReadings([]);
       }
     });
 
@@ -457,7 +526,7 @@ export default function App() {
       mounted = false;
       subscription.unsubscribe();
     };
-  }, [loadRoleAndVehicles]);
+  }, [loadAllData]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -486,6 +555,7 @@ export default function App() {
     setEditingId(null);
     setForm(emptyForm);
     setImportBanner(null);
+    setActiveTab('vehicles');
   };
 
   const handleChange = (e) => {
@@ -494,7 +564,8 @@ export default function App() {
   };
 
   const handleStartEdit = (vehicle) => {
-    if (!canWrite) return;
+    if (!canManageVehicles) return;
+    setActiveTab('vehicles');
     setEditingId(vehicle.id);
     setForm({
       plateNumber: vehicle.plateNumber || '',
@@ -519,7 +590,7 @@ export default function App() {
 
   const handleSaveVehicle = async (e) => {
     e.preventDefault();
-    if (!canWrite) return;
+    if (!canManageVehicles) return;
 
     const cleanedPlate = form.plateNumber.trim().toUpperCase();
     if (!cleanedPlate || !form.makeModel.trim()) return;
@@ -576,7 +647,7 @@ export default function App() {
   };
 
   const handleDelete = async (id) => {
-    if (!canWrite) return;
+    if (!canManageVehicles) return;
 
     const { error } = await supabase.from('vehicles').delete().eq('id', id);
     if (error) {
@@ -592,7 +663,7 @@ export default function App() {
   };
 
   const handleStatusChange = async (id, newStatus) => {
-    if (!canWrite) return;
+    if (!canManageVehicles) return;
 
     const { data, error } = await supabase
       .from('vehicles')
@@ -610,6 +681,128 @@ export default function App() {
       prev.map((v) => (v.id === id ? dbRowToVehicle(data) : v))
     );
   };
+
+  const handleAddFuelLog = async (e) => {
+    e.preventDefault();
+    if (!canManageFuel) return;
+
+    const vid = Number(fuelForm.vehicleId);
+    const litersNum = Number(fuelForm.liters);
+    const costNum = Number(fuelForm.cost);
+
+    if (!vid || Number.isNaN(litersNum) || litersNum <= 0) {
+      alert('Please select a vehicle and enter valid fuel liters.');
+      return;
+    }
+
+    setFuelSubmitting(true);
+    try {
+      const payload = {
+        vehicle_id: vid,
+        fuel_date: fuelForm.fuelDate || new Date().toISOString().slice(0, 10),
+        liters: litersNum,
+        cost: Number.isNaN(costNum) ? 0 : costNum,
+        odometer_km:
+          fuelForm.odometerKm !== '' ? Number(fuelForm.odometerKm) : null,
+        station_or_notes: fuelForm.stationOrNotes.trim() || null,
+        logged_by: session?.user?.id || null,
+      };
+
+      const { data, error } = await supabase
+        .from('fuel_logs')
+        .insert(payload)
+        .select()
+        .single();
+
+      if (error) {
+        alert(`Could not save fuel log: ${error.message}`);
+        return;
+      }
+
+      setFuelLogs((prev) => [data, ...prev]);
+      setFuelForm((prev) => ({
+        ...emptyFuelForm,
+        vehicleId: prev.vehicleId,
+      }));
+    } finally {
+      setFuelSubmitting(false);
+    }
+  };
+
+  const handleDeleteFuelLog = async (id) => {
+    if (!canManageFuel) return;
+    const { error } = await supabase.from('fuel_logs').delete().eq('id', id);
+    if (error) {
+      alert(`Could not delete fuel log: ${error.message}`);
+      return;
+    }
+    setFuelLogs((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleSaveOdometerReading = async (e) => {
+    e.preventDefault();
+    if (!canSubmitOdometer) return;
+
+    const vid = Number(odoForm.vehicleId);
+    const kmNum = Number(odoForm.odometerKm);
+    const monthStr = odoForm.readingMonth.trim();
+
+    if (!vid || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthStr)) {
+      alert('Please choose a vehicle and valid month (YYYY-MM).');
+      return;
+    }
+    if (Number.isNaN(kmNum) || kmNum < 0) {
+      alert('Please enter a valid odometer reading in km.');
+      return;
+    }
+
+    setOdoSubmitting(true);
+    try {
+      const payload = {
+        vehicle_id: vid,
+        reading_month: monthStr,
+        odometer_km: kmNum,
+        submitted_by_name:
+          odoForm.submittedByName.trim() || session?.user?.email || '',
+        submitted_by: session?.user?.id || null,
+        notes: odoForm.notes.trim() || null,
+      };
+
+      const { data, error } = await supabase
+        .from('monthly_odometer_readings')
+        .upsert(payload, { onConflict: 'vehicle_id,reading_month' })
+        .select()
+        .single();
+
+      if (error) {
+        alert(`Could not save monthly odometer reading: ${error.message}`);
+        return;
+      }
+
+      setOdometerReadings((prev) => {
+        const filtered = prev.filter(
+          (r) =>
+            !(
+              r.vehicle_id === data.vehicle_id &&
+              r.reading_month === data.reading_month
+            )
+        );
+        return [data, ...filtered].sort((a, b) =>
+          b.reading_month.localeCompare(a.reading_month)
+        );
+      });
+
+      setOdoForm((prev) => ({
+        ...prev,
+        odometerKm: '',
+        notes: '',
+      }));
+    } finally {
+      setOdoSubmitting(false);
+    }
+  };
+
+  const vehicleById = new Map(vehicles.map((v) => [v.id, v]));
 
   const filteredVehicles = vehicles.filter((v) => {
     const q = searchQuery.toLowerCase();
@@ -649,6 +842,15 @@ export default function App() {
       revTone === 'soon'
     );
   }).length;
+
+  const totalFuelLiters = fuelLogs.reduce(
+    (sum, item) => sum + Number(item.liters || 0),
+    0
+  );
+  const totalFuelCost = fuelLogs.reduce(
+    (sum, item) => sum + Number(item.cost || 0),
+    0
+  );
 
   const handleDownloadCSV = () => {
     if (filteredVehicles.length === 0) return;
@@ -753,7 +955,7 @@ export default function App() {
   const handleImportFile = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !canWrite) return;
+    if (!file || !canManageVehicles) return;
 
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.xlsx')) {
@@ -873,9 +1075,9 @@ export default function App() {
     return (
       <div style={styles.page}>
         <div style={styles.authCard}>
-          <h1 style={styles.title}>Vehicle Registry Sign In</h1>
+          <h1 style={styles.title}>Fleet &amp; Vehicle Registry Sign In</h1>
           <p style={styles.subtitle}>
-            Sign in with your Supabase account to access the fleet registry.
+            Sign in with your Supabase account to access the fleet system.
           </p>
 
           <form onSubmit={handleLogin} style={styles.loginForm}>
@@ -924,27 +1126,30 @@ export default function App() {
     );
   }
 
+  const roleLabelMap = {
+    manager: 'MANAGER (Full Access)',
+    supervisor: 'SUPERVISOR (Fuel & Mileage)',
+    driver: 'DRIVER (Monthly Mileage)',
+    ops: 'OPS (View & Export Only)',
+  };
+
   return (
     <div style={styles.page}>
       <div style={styles.container}>
         <header style={styles.header}>
           <div>
             <div style={styles.titleRow}>
-              <h1 style={styles.title}>Vehicle Registry &amp; Search</h1>
+              <h1 style={styles.title}>Vehicle Registry &amp; Fleet Operations</h1>
               <span
                 style={{
                   ...styles.roleBadge,
-                  backgroundColor: canWrite ? '#dbeafe' : '#f1f5f9',
-                  color: canWrite ? '#1e40af' : '#334155',
+                  backgroundColor: canManageVehicles ? '#dbeafe' : '#f1f5f9',
+                  color: canManageVehicles ? '#1e40af' : '#334155',
                 }}
               >
                 {roleLoading
                   ? 'LOADING ROLE...'
-                  : canWrite
-                  ? 'MANAGER (Full Update Access)'
-                  : userRole === 'ops'
-                  ? 'OPS (View & Export Only)'
-                  : 'NO ROLE ASSIGNED'}
+                  : roleLabelMap[userRole] || 'NO ROLE ASSIGNED'}
               </span>
             </div>
             <p style={styles.subtitle}>
@@ -958,7 +1163,7 @@ export default function App() {
           </div>
 
           <div style={styles.exportGroup}>
-            {canWrite && (
+            {canManageVehicles && (
               <>
                 <input
                   ref={fileInputRef}
@@ -1017,8 +1222,40 @@ export default function App() {
           </div>
         </header>
 
-        {/* Import Options & Banner */}
-        {canWrite && (
+        <div style={styles.tabBar}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('vehicles')}
+            style={{
+              ...styles.tabBtn,
+              ...(activeTab === 'vehicles' ? styles.tabBtnActive : {}),
+            }}
+          >
+            Vehicles ({vehicles.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('fuel')}
+            style={{
+              ...styles.tabBtn,
+              ...(activeTab === 'fuel' ? styles.tabBtnActive : {}),
+            }}
+          >
+            Fuel Management ({fuelLogs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('odometer')}
+            style={{
+              ...styles.tabBtn,
+              ...(activeTab === 'odometer' ? styles.tabBtnActive : {}),
+            }}
+          >
+            Monthly Odometer ({odometerReadings.length})
+          </button>
+        </div>
+
+        {canManageVehicles && activeTab === 'vehicles' && (
           <div style={styles.importOptionsBar}>
             <label style={styles.checkboxLabel}>
               <input
@@ -1051,334 +1288,701 @@ export default function App() {
           </div>
         )}
 
-        {/* Add / Edit Vehicle Form (Manager Only) */}
-        {canWrite && (
-          <section style={styles.card}>
-            <h2 style={styles.sectionTitle}>
-              {editingId ? 'Edit Vehicle' : 'Add New Vehicle'}
-            </h2>
-            <form onSubmit={handleSaveVehicle} style={styles.formGrid}>
-              <div style={styles.field}>
-                <label style={styles.label}>Registration / Plate No. *</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  name="plateNumber"
-                  placeholder="e.g., WP CAA-1234"
-                  value={form.plateNumber}
-                  onChange={handleChange}
-                  required
-                />
-              </div>
+        {activeTab === 'vehicles' && (
+          <>
+            {canManageVehicles && (
+              <section style={styles.card}>
+                <h2 style={styles.sectionTitle}>
+                  {editingId ? 'Edit Vehicle' : 'Add New Vehicle'}
+                </h2>
+                <form onSubmit={handleSaveVehicle} style={styles.formGrid}>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Registration / Plate No. *</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      name="plateNumber"
+                      placeholder="e.g., WP CAA-1234"
+                      value={form.plateNumber}
+                      onChange={handleChange}
+                      required
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Vehicle Type</label>
-                <select
-                  style={styles.input}
-                  name="vehicleType"
-                  value={form.vehicleType}
-                  onChange={handleChange}
-                >
-                  <option value="Truck">Truck</option>
-                  <option value="Van">Van</option>
-                  <option value="Car">Car</option>
-                  <option value="SUV">SUV</option>
-                  <option value="Motorbike">Motorbike</option>
-                  <option value="Heavy Machinery">Heavy Machinery</option>
-                </select>
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Vehicle Type</label>
+                    <select
+                      style={styles.input}
+                      name="vehicleType"
+                      value={form.vehicleType}
+                      onChange={handleChange}
+                    >
+                      <option value="Truck">Truck</option>
+                      <option value="Van">Van</option>
+                      <option value="Car">Car</option>
+                      <option value="SUV">SUV</option>
+                      <option value="Motorbike">Motorbike</option>
+                      <option value="Heavy Machinery">Heavy Machinery</option>
+                    </select>
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Make &amp; Model *</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  name="makeModel"
-                  placeholder="e.g., Isuzu Elf / Toyota Hilux"
-                  value={form.makeModel}
-                  onChange={handleChange}
-                  required
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Make &amp; Model *</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      name="makeModel"
+                      placeholder="e.g., Isuzu Elf / Toyota Hilux"
+                      value={form.makeModel}
+                      onChange={handleChange}
+                      required
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Year</label>
-                <input
-                  style={styles.input}
-                  type="number"
-                  name="year"
-                  placeholder="e.g., 2023"
-                  min="1980"
-                  max="2027"
-                  value={form.year}
-                  onChange={handleChange}
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Year</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      name="year"
+                      placeholder="e.g., 2023"
+                      min="1980"
+                      max="2027"
+                      value={form.year}
+                      onChange={handleChange}
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Chassis Number</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  name="chassisNumber"
-                  placeholder="e.g., NKR85-7012345"
-                  value={form.chassisNumber}
-                  onChange={handleChange}
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Chassis Number</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      name="chassisNumber"
+                      placeholder="e.g., NKR85-7012345"
+                      value={form.chassisNumber}
+                      onChange={handleChange}
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Engine Number</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  name="engineNumber"
-                  placeholder="e.g., 4JJ1-892341"
-                  value={form.engineNumber}
-                  onChange={handleChange}
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Engine Number</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      name="engineNumber"
+                      placeholder="e.g., 4JJ1-892341"
+                      value={form.engineNumber}
+                      onChange={handleChange}
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Insurance Expiry Date</label>
-                <input
-                  style={styles.input}
-                  type="date"
-                  name="insuranceExpiry"
-                  value={form.insuranceExpiry}
-                  onChange={handleChange}
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Insurance Expiry Date</label>
+                    <input
+                      style={styles.input}
+                      type="date"
+                      name="insuranceExpiry"
+                      value={form.insuranceExpiry}
+                      onChange={handleChange}
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Revenue License Expiry Date</label>
-                <input
-                  style={styles.input}
-                  type="date"
-                  name="revenueLicenseExpiry"
-                  value={form.revenueLicenseExpiry}
-                  onChange={handleChange}
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Revenue License Expiry Date</label>
+                    <input
+                      style={styles.input}
+                      type="date"
+                      name="revenueLicenseExpiry"
+                      value={form.revenueLicenseExpiry}
+                      onChange={handleChange}
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Driver / Owner</label>
-                <input
-                  style={styles.input}
-                  type="text"
-                  name="driverName"
-                  placeholder="e.g., Kasun Perera"
-                  value={form.driverName}
-                  onChange={handleChange}
-                />
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Driver / Owner</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      name="driverName"
+                      placeholder="e.g., Kasun Perera"
+                      value={form.driverName}
+                      onChange={handleChange}
+                    />
+                  </div>
 
-              <div style={styles.field}>
-                <label style={styles.label}>Status</label>
-                <select
-                  style={styles.input}
-                  name="status"
-                  value={form.status}
-                  onChange={handleChange}
-                >
-                  <option value="Active">Active</option>
-                  <option value="In Maintenance">In Maintenance</option>
-                  <option value="Inactive">Inactive</option>
-                </select>
-              </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Status</label>
+                    <select
+                      style={styles.input}
+                      name="status"
+                      value={form.status}
+                      onChange={handleChange}
+                    >
+                      <option value="Active">Active</option>
+                      <option value="In Maintenance">In Maintenance</option>
+                      <option value="Inactive">Inactive</option>
+                    </select>
+                  </div>
 
-              <div style={styles.formActions}>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  style={{
-                    ...styles.primaryBtn,
-                    opacity: submitting ? 0.7 : 1,
-                  }}
-                >
-                  {submitting
-                    ? 'Saving...'
-                    : editingId
-                    ? 'Update Vehicle'
-                    : 'Add Vehicle'}
-                </button>
-                {editingId && (
-                  <button
-                    type="button"
-                    onClick={handleCancelEdit}
-                    style={styles.secondaryBtn}
+                  <div style={styles.formActions}>
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      style={{
+                        ...styles.primaryBtn,
+                        opacity: submitting ? 0.7 : 1,
+                      }}
+                    >
+                      {submitting
+                        ? 'Saving...'
+                        : editingId
+                        ? 'Update Vehicle'
+                        : 'Add Vehicle'}
+                    </button>
+                    {editingId && (
+                      <button
+                        type="button"
+                        onClick={handleCancelEdit}
+                        style={styles.secondaryBtn}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </form>
+              </section>
+            )}
+
+            <section style={styles.card}>
+              <div style={styles.filterGrid}>
+                <div style={styles.field}>
+                  <label style={styles.label}>Search</label>
+                  <input
+                    style={styles.input}
+                    type="text"
+                    placeholder="Search plate, make/model, driver, type, chassis, engine..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+
+                <div style={styles.field}>
+                  <label style={styles.label}>Status Filter</label>
+                  <select
+                    style={styles.input}
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
                   >
-                    Cancel
-                  </button>
-                )}
+                    <option value="All">All Statuses</option>
+                    <option value="Active">Active</option>
+                    <option value="In Maintenance">In Maintenance</option>
+                    <option value="Inactive">Inactive</option>
+                  </select>
+                </div>
+
+                <div style={styles.field}>
+                  <label style={styles.label}>Expiry Alerts</label>
+                  <select
+                    style={styles.input}
+                    value={expiryFilter}
+                    onChange={(e) => setExpiryFilter(e.target.value)}
+                  >
+                    <option value="All">All Vehicles</option>
+                    <option value="Alert">Expired or Due (&le;30d)</option>
+                    <option value="Expired">Expired Only</option>
+                    <option value="Soon">Due Within 30 Days</option>
+                  </select>
+                </div>
               </div>
-            </form>
-          </section>
+            </section>
+
+            <section style={styles.card}>
+              <h2 style={styles.sectionTitle}>Registered Vehicles</h2>
+
+              {dataLoading ? (
+                <p style={styles.subtitle}>Loading vehicles...</p>
+              ) : filteredVehicles.length === 0 ? (
+                <p style={styles.subtitle}>No matching vehicles found.</p>
+              ) : (
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th style={styles.th}>Plate No.</th>
+                        <th style={styles.th}>Type</th>
+                        <th style={styles.th}>Make &amp; Model</th>
+                        <th style={styles.th}>Year</th>
+                        <th style={styles.th}>Chassis / Engine</th>
+                        <th style={styles.th}>Insurance Expiry</th>
+                        <th style={styles.th}>Revenue License Expiry</th>
+                        <th style={styles.th}>Driver / Owner</th>
+                        <th style={styles.th}>Status</th>
+                        {canManageVehicles && <th style={styles.th}>Actions</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredVehicles.map((v) => {
+                        const insStatus = getExpiryStatus(v.insuranceExpiry);
+                        const revStatus = getExpiryStatus(v.revenueLicenseExpiry);
+
+                        return (
+                          <tr key={v.id} style={styles.tr}>
+                            <td style={styles.td}>
+                              <strong>{v.plateNumber}</strong>
+                            </td>
+                            <td style={styles.td}>{v.vehicleType}</td>
+                            <td style={styles.td}>{v.makeModel}</td>
+                            <td style={styles.td}>{v.year || '—'}</td>
+                            <td style={styles.td}>
+                              <div>{v.chassisNumber || '—'}</div>
+                              <div style={styles.subMeta}>
+                                {v.engineNumber || ''}
+                              </div>
+                            </td>
+                            <td style={styles.td}>
+                              <div>
+                                {formatDisplayDate(v.insuranceExpiry) || '—'}
+                              </div>
+                              <span
+                                style={{
+                                  ...styles.badge,
+                                  ...getToneStyle(insStatus.tone),
+                                }}
+                              >
+                                {insStatus.label}
+                              </span>
+                            </td>
+                            <td style={styles.td}>
+                              <div>
+                                {formatDisplayDate(v.revenueLicenseExpiry) || '—'}
+                              </div>
+                              <span
+                                style={{
+                                  ...styles.badge,
+                                  ...getToneStyle(revStatus.tone),
+                                }}
+                              >
+                                {revStatus.label}
+                              </span>
+                            </td>
+                            <td style={styles.td}>
+                              {v.driverName || 'Unassigned'}
+                            </td>
+                            <td style={styles.td}>
+                              {canManageVehicles ? (
+                                <select
+                                  style={styles.statusSelect}
+                                  value={v.status}
+                                  onChange={(e) =>
+                                    handleStatusChange(v.id, e.target.value)
+                                  }
+                                >
+                                  <option value="Active">Active</option>
+                                  <option value="In Maintenance">
+                                    In Maintenance
+                                  </option>
+                                  <option value="Inactive">Inactive</option>
+                                </select>
+                              ) : (
+                                <span>{v.status}</span>
+                              )}
+                            </td>
+                            {canManageVehicles && (
+                              <td style={styles.td}>
+                                <div style={styles.actionRow}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEdit(v)}
+                                    style={styles.editBtn}
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDelete(v.id)}
+                                    style={styles.deleteBtn}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
         )}
 
-        {
-  );
-}
-{/* Search & Filter Bar */}
-        <section style={styles.card}>
-          <div style={styles.filterGrid}>
-            <div style={styles.field}>
-              <label style={styles.label}>Search</label>
-              <input
-                style={styles.input}
-                type="text"
-                placeholder="Search plate, make/model, driver, type, chassis, engine..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
+        {activeTab === 'fuel' && (
+          <>
+            {canManageFuel && (
+              <section style={styles.card}>
+                <h2 style={styles.sectionTitle}>Log Fuel Refill</h2>
+                <form onSubmit={handleAddFuelLog} style={styles.formGrid}>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Vehicle *</label>
+                    <select
+                      style={styles.input}
+                      value={fuelForm.vehicleId}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          vehicleId: e.target.value,
+                        }))
+                      }
+                      required
+                    >
+                      <option value="">Select vehicle</option>
+                      {vehicles.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.plateNumber} — {v.makeModel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Status Filter</label>
-              <select
-                style={styles.input}
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-              >
-                <option value="All">All Statuses</option>
-                <option value="Active">Active</option>
-                <option value="In Maintenance">In Maintenance</option>
-                <option value="Inactive">Inactive</option>
-              </select>
-            </div>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Date *</label>
+                    <input
+                      style={styles.input}
+                      type="date"
+                      value={fuelForm.fuelDate}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          fuelDate: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
 
-            <div style={styles.field}>
-              <label style={styles.label}>Expiry Alerts</label>
-              <select
-                style={styles.input}
-                value={expiryFilter}
-                onChange={(e) => setExpiryFilter(e.target.value)}
-              >
-                <option value="All">All Vehicles</option>
-                <option value="Alert">Expired or Due (&le;30d)</option>
-                <option value="Expired">Expired Only</option>
-                <option value="Soon">Due Within 30 Days</option>
-              </select>
-            </div>
-          </div>
-        </section>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Liters *</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="e.g., 45.5"
+                      value={fuelForm.liters}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          liters: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
 
-        {/* Vehicles Table */}
-        <section style={styles.card}>
-          <h2 style={styles.sectionTitle}>Registered Vehicles</h2>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Cost *</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="e.g., 15000"
+                      value={fuelForm.cost}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          cost: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
 
-          {dataLoading ? (
-            <p style={styles.subtitle}>Loading vehicles...</p>
-          ) : filteredVehicles.length === 0 ? (
-            <p style={styles.subtitle}>No matching vehicles found.</p>
-          ) : (
-            <div style={styles.tableWrap}>
-              <table style={styles.table}>
-                <thead>
-                  <tr>
-                    <th style={styles.th}>Plate No.</th>
-                    <th style={styles.th}>Type</th>
-                    <th style={styles.th}>Make &amp; Model</th>
-                    <th style={styles.th}>Year</th>
-                    <th style={styles.th}>Chassis / Engine</th>
-                    <th style={styles.th}>Insurance Expiry</th>
-                    <th style={styles.th}>Revenue License Expiry</th>
-                    <th style={styles.th}>Driver / Owner</th>
-                    <th style={styles.th}>Status</th>
-                    {canWrite && <th style={styles.th}>Actions</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredVehicles.map((v) => {
-                    const insStatus = getExpiryStatus(v.insuranceExpiry);
-                    const revStatus = getExpiryStatus(v.revenueLicenseExpiry);
+                  <div style={styles.field}>
+                    <label style={styles.label}>Odometer (km)</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      placeholder="e.g., 54210"
+                      value={fuelForm.odometerKm}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          odometerKm: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
 
-                    return (
-                      <tr key={v.id} style={styles.tr}>
-                        <td style={styles.td}>
-                          <strong>{v.plateNumber}</strong>
-                        </td>
-                        <td style={styles.td}>{v.vehicleType}</td>
-                        <td style={styles.td}>{v.makeModel}</td>
-                        <td style={styles.td}>{v.year || '—'}</td>
-                        <td style={styles.td}>
-                          <div>{v.chassisNumber || '—'}</div>
-                          <div style={styles.subMeta}>
-                            {v.engineNumber || ''}
-                          </div>
-                        </td>
-                        <td style={styles.td}>
-                          <div>{formatDisplayDate(v.insuranceExpiry) || '—'}</div>
-                          <span
-                            style={{
-                              ...styles.badge,
-                              ...getToneStyle(insStatus.tone),
-                            }}
-                          >
-                            {insStatus.label}
-                          </span>
-                        </td>
-                        <td style={styles.td}>
-                          <div>
-                            {formatDisplayDate(v.revenueLicenseExpiry) || '—'}
-                          </div>
-                          <span
-                            style={{
-                              ...styles.badge,
-                              ...getToneStyle(revStatus.tone),
-                            }}
-                          >
-                            {revStatus.label}
-                          </span>
-                        </td>
-                        <td style={styles.td}>{v.driverName || 'Unassigned'}</td>
-                        <td style={styles.td}>
-                          {canWrite ? (
-                            <select
-                              style={styles.statusSelect}
-                              value={v.status}
-                              onChange={(e) =>
-                                handleStatusChange(v.id, e.target.value)
-                              }
-                            >
-                              <option value="Active">Active</option>
-                              <option value="In Maintenance">
-                                In Maintenance
-                              </option>
-                              <option value="Inactive">Inactive</option>
-                            </select>
-                          ) : (
-                            <span>{v.status}</span>
-                          )}
-                        </td>
-                        {canWrite && (
-                          <td style={styles.td}>
-                            <div style={styles.actionRow}>
-                              <button
-                                type="button"
-                                onClick={() => handleStartEdit(v)}
-                                style={styles.editBtn}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDelete(v.id)}
-                                style={styles.deleteBtn}
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          </td>
-                        )}
+                  <div style={styles.field}>
+                    <label style={styles.label}>Station / Notes</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      placeholder="Station or trip note"
+                      value={fuelForm.stationOrNotes}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          stationOrNotes: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div style={styles.formActions}>
+                    <button
+                      type="submit"
+                      disabled={fuelSubmitting}
+                      style={{
+                        ...styles.primaryBtn,
+                        opacity: fuelSubmitting ? 0.7 : 1,
+                      }}
+                    >
+                      {fuelSubmitting ? 'Saving...' : 'Save Fuel Log'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
+
+            <section style={styles.card}>
+              <h2 style={styles.sectionTitle}>
+                Fuel Logs ({totalFuelLiters.toFixed(2)} L | Total Cost:{' '}
+                {totalFuelCost.toFixed(2)})
+              </h2>
+              {fuelLogs.length === 0 ? (
+                <p style={styles.subtitle}>No fuel logs recorded yet.</p>
+              ) : (
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th style={styles.th}>Date</th>
+                        <th style={styles.th}>Vehicle</th>
+                        <th style={styles.th}>Liters</th>
+                        <th style={styles.th}>Cost</th>
+                        <th style={styles.th}>Odometer (km)</th>
+                        <th style={styles.th}>Station / Notes</th>
+                        {canManageFuel && <th style={styles.th}>Actions</th>}
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+                    </thead>
+                    <tbody>
+                      {fuelLogs.map((log) => {
+                        const veh = vehicleById.get(log.vehicle_id);
+                        return (
+                          <tr key={log.id} style={styles.tr}>
+                            <td style={styles.td}>
+                              {formatDisplayDate(log.fuel_date)}
+                            </td>
+                            <td style={styles.td}>
+                              {veh
+                                ? `${veh.plateNumber} (${veh.makeModel})`
+                                : `Vehicle #${log.vehicle_id}`}
+                            </td>
+                            <td style={styles.td}>
+                              {Number(log.liters).toFixed(2)} L
+                            </td>
+                            <td style={styles.td}>
+                              {Number(log.cost).toFixed(2)}
+                            </td>
+                            <td style={styles.td}>
+                              {log.odometer_km != null ? log.odometer_km : '—'}
+                            </td>
+                            <td style={styles.td}>
+                              {log.station_or_notes || '—'}
+                            </td>
+                            {canManageFuel && (
+                              <td style={styles.td}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteFuelLog(log.id)}
+                                  style={styles.deleteBtn}
+                                >
+                                  Delete
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {activeTab === 'odometer' && (
+          <>
+            {canSubmitOdometer && (
+              <section style={styles.card}>
+                <h2 style={styles.sectionTitle}>
+                  Submit Monthly Odometer Reading
+                </h2>
+                <form
+                  onSubmit={handleSaveOdometerReading}
+                  style={styles.formGrid}
+                >
+                  <div style={styles.field}>
+                    <label style={styles.label}>Vehicle *</label>
+                    <select
+                      style={styles.input}
+                      value={odoForm.vehicleId}
+                      onChange={(e) =>
+                        setOdoForm((prev) => ({
+                          ...prev,
+                          vehicleId: e.target.value,
+                        }))
+                      }
+                      required
+                    >
+                      <option value="">Select vehicle</option>
+                      {vehicles.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.plateNumber} — {v.makeModel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Month (YYYY-MM) *</label>
+                    <input
+                      style={styles.input}
+                      type="month"
+                      value={odoForm.readingMonth}
+                      onChange={(e) =>
+                        setOdoForm((prev) => ({
+                          ...prev,
+                          readingMonth: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Odometer Reading (km) *</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      placeholder="e.g., 55000"
+                      value={odoForm.odometerKm}
+                      onChange={(e) =>
+                        setOdoForm((prev) => ({
+                          ...prev,
+                          odometerKm: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Submitted By</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      placeholder={session.user.email}
+                      value={odoForm.submittedByName}
+                      onChange={(e) =>
+                        setOdoForm((prev) => ({
+                          ...prev,
+                          submittedByName: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Notes</label>
+                    <input
+                      style={styles.input}
+                      type="text"
+                      placeholder="Optional note"
+                      value={odoForm.notes}
+                      onChange={(e) =>
+                        setOdoForm((prev) => ({
+                          ...prev,
+                          notes: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div style={styles.formActions}>
+                    <button
+                      type="submit"
+                      disabled={odoSubmitting}
+                      style={{
+                        ...styles.primaryBtn,
+                        opacity: odoSubmitting ? 0.7 : 1,
+                      }}
+                    >
+                      {odoSubmitting ? 'Saving...' : 'Save Reading'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
+
+            <section style={styles.card}>
+              <h2 style={styles.sectionTitle}>Monthly Odometer Readings</h2>
+              {odometerReadings.length === 0 ? (
+                <p style={styles.subtitle}>
+                  No monthly odometer readings submitted yet.
+                </p>
+              ) : (
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th style={styles.th}>Month</th>
+                        <th style={styles.th}>Vehicle</th>
+                        <th style={styles.th}>Odometer (km)</th>
+                        <th style={styles.th}>Submitted By</th>
+                        <th style={styles.th}>Notes</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {odometerReadings.map((rec) => {
+                        const veh = vehicleById.get(rec.vehicle_id);
+                        return (
+                          <tr key={rec.id} style={styles.tr}>
+                            <td style={styles.td}>
+                              <strong>{rec.reading_month}</strong>
+                            </td>
+                            <td style={styles.td}>
+                              {veh
+                                ? `${veh.plateNumber} (${veh.makeModel})`
+                                : `Vehicle #${rec.vehicle_id}`}
+                            </td>
+                            <td style={styles.td}>
+                              {Number(rec.odometer_km).toLocaleString()} km
+                            </td>
+                            <td style={styles.td}>
+                              {rec.submitted_by_name || '—'}
+                            </td>
+                            <td style={styles.td}>{rec.notes || '—'}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </>
+        )}
       </div>
     </div>
   );
@@ -1453,6 +2057,26 @@ const styles = {
     flexWrap: 'wrap',
     gap: '8px',
     alignItems: 'center',
+  },
+  tabBar: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '8px',
+  },
+  tabBtn: {
+    padding: '9px 16px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#ffffff',
+    color: '#334155',
+    fontWeight: 600,
+    fontSize: '13px',
+    cursor: 'pointer',
+  },
+  tabBtnActive: {
+    backgroundColor: '#2563eb',
+    borderColor: '#2563eb',
+    color: '#ffffff',
   },
   importOptionsBar: {
     backgroundColor: '#ffffff',
