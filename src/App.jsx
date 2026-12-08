@@ -1216,11 +1216,7 @@ export default function App() {
           </section>
         )}
 
-        {/* Paste the remainder of your App.jsx (search/filters, table, and styles) below,
-            and add an Edit button in your row actions:
-            <button type="button" onClick={() => handleStartEdit(v)}>Edit</button> */}
-      </div>
-    </div>
+        {
   );
 }
 {/* Search & Filter Bar */}
