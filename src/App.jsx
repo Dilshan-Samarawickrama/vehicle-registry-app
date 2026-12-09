@@ -43,6 +43,20 @@ const ODOMETER_EXPORT_HEADERS = [
   'Notes',
 ];
 
+const MAINTENANCE_EXPORT_HEADERS = [
+  'Maintenance Date',
+  'Submitted Date & Time',
+  'Submitted Account',
+  'Plate Number',
+  'Make & Model',
+  'Driver',
+  'Place',
+  'Repair / Parts',
+  'Qty',
+  'Unit Cost',
+  'Total Cost',
+];
+
 function DownloadIcon({ size = 15 }) {
   return (
     <svg
@@ -447,6 +461,26 @@ const emptyOdometerEditForm = {
   notes: '',
 };
 
+const emptyMaintenanceForm = {
+  vehicleId: '',
+  driverName: '',
+  maintenanceDate: getTodayDateStr(),
+  place: '',
+  repairParts: '',
+  qty: '1',
+  cost: '',
+};
+
+const emptyMaintenanceEditForm = {
+  vehicleId: '',
+  driverName: '',
+  maintenanceDate: '',
+  place: '',
+  repairParts: '',
+  qty: '1',
+  cost: '',
+};
+
 function getRoleBadgeInfo(role, loading) {
   if (loading) {
     return {
@@ -464,7 +498,7 @@ function getRoleBadgeInfo(role, loading) {
       };
     case 'manager':
       return {
-        label: 'MANAGER (View All — No Delete)',
+        label: 'MANAGER (View All & Edit — No Delete)',
         bg: '#dcfce7',
         color: '#166534',
       };
@@ -476,7 +510,7 @@ function getRoleBadgeInfo(role, loading) {
       };
     case 'driver':
       return {
-        label: 'DRIVER (Fuel, Odometer & Own Records)',
+        label: 'DRIVER (Fuel, Odometer, Maintenance & Own Records)',
         bg: '#fef3c7',
         color: '#92400e',
       };
@@ -510,6 +544,7 @@ export default function App() {
   const [vehicles, setVehicles] = useState([]);
   const [fuelLogs, setFuelLogs] = useState([]);
   const [odometerReadings, setOdometerReadings] = useState([]);
+  const [maintenanceLogs, setMaintenanceLogs] = useState([]);
   const [dataLoading, setDataLoading] = useState(false);
 
   const [form, setForm] = useState(emptyForm);
@@ -536,6 +571,15 @@ export default function App() {
   const [odoDateFrom, setOdoDateFrom] = useState('');
   const [odoDateTo, setOdoDateTo] = useState('');
 
+  const [maintForm, setMaintForm] = useState(emptyMaintenanceForm);
+  const [maintSubmitting, setMaintSubmitting] = useState(false);
+  const [editingMaintId, setEditingMaintId] = useState(null);
+  const [maintEditForm, setMaintEditForm] = useState(emptyMaintenanceEditForm);
+  const [maintUpdating, setMaintUpdating] = useState(false);
+  const [maintVehicleFilter, setMaintVehicleFilter] = useState('All');
+  const [maintDateFrom, setMaintDateFrom] = useState('');
+  const [maintDateTo, setMaintDateTo] = useState('');
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [expiryFilter, setExpiryFilter] = useState('All');
@@ -545,6 +589,7 @@ export default function App() {
   const fileInputRef = useRef(null);
 
   const isAdmin = userRole === 'admin';
+  const isManager = userRole === 'manager';
   const isDriver = userRole === 'driver';
   const canManageVehicles = userRole === 'admin' || userRole === 'manager';
   const canManageFuel =
@@ -559,6 +604,12 @@ export default function App() {
     userRole === 'supervisor' ||
     userRole === 'driver';
   const canEditOdometer = isAdmin;
+  const canSubmitMaintenance =
+    userRole === 'admin' ||
+    userRole === 'manager' ||
+    userRole === 'supervisor' ||
+    userRole === 'driver';
+  const canEditMaintenance = isAdmin || isManager;
   const canDeleteAny = isAdmin;
 
   const loadAllData = useCallback(async (activeSession) => {
@@ -567,6 +618,7 @@ export default function App() {
       setVehicles([]);
       setFuelLogs([]);
       setOdometerReadings([]);
+      setMaintenanceLogs([]);
       return;
     }
 
@@ -602,7 +654,7 @@ export default function App() {
         return;
       }
 
-      const [vehiclesRes, fuelRes, odoRes] = await Promise.all([
+      const [vehiclesRes, fuelRes, odoRes, maintRes] = await Promise.all([
         supabase.from('vehicles').select('*').order('id', { ascending: false }),
         supabase
           .from('fuel_logs')
@@ -614,6 +666,11 @@ export default function App() {
           .select('*')
           .order('reading_date', { ascending: false, nullsFirst: false })
           .order('reading_month', { ascending: false })
+          .order('id', { ascending: false }),
+        supabase
+          .from('maintenance_logs')
+          .select('*')
+          .order('maintenance_date', { ascending: false })
           .order('id', { ascending: false }),
       ]);
 
@@ -634,9 +691,18 @@ export default function App() {
       if (!odoRes.error) {
         setOdometerReadings(odoRes.data || []);
       }
+      if (!maintRes.error) {
+        setMaintenanceLogs(maintRes.data || []);
+      }
 
       if (mappedVehicles.length > 0) {
-        const firstId = String(mappedVehicles[0].id);
+        const firstVehicle = mappedVehicles[0];
+        const firstId = String(firstVehicle.id);
+        const firstDriver =
+          firstVehicle.driverName && firstVehicle.driverName !== 'Unassigned'
+            ? firstVehicle.driverName
+            : '';
+
         setFuelForm((prev) => ({
           ...prev,
           vehicleId: prev.vehicleId || firstId,
@@ -644,6 +710,11 @@ export default function App() {
         setOdoForm((prev) => ({
           ...prev,
           vehicleId: prev.vehicleId || firstId,
+        }));
+        setMaintForm((prev) => ({
+          ...prev,
+          vehicleId: prev.vehicleId || firstId,
+          driverName: prev.driverName || firstDriver,
         }));
       }
     } finally {
@@ -677,6 +748,7 @@ export default function App() {
         setVehicles([]);
         setFuelLogs([]);
         setOdometerReadings([]);
+        setMaintenanceLogs([]);
       }
     });
 
@@ -717,9 +789,13 @@ export default function App() {
     setOdoVehicleFilter('All');
     setOdoDateFrom('');
     setOdoDateTo('');
+    setMaintVehicleFilter('All');
+    setMaintDateFrom('');
+    setMaintDateTo('');
     setEditingId(null);
     setEditingFuelId(null);
     setEditingOdoId(null);
+    setEditingMaintId(null);
     setForm(emptyForm);
     setImportBanner(null);
     setActiveTab('vehicles');
@@ -1182,6 +1258,209 @@ export default function App() {
     setOdometerReadings((prev) => prev.filter((item) => item.id !== id));
   };
 
+  const handleMaintVehicleChange = (newVehicleId) => {
+    const v = vehicles.find((item) => String(item.id) === String(newVehicleId));
+    const autoDriver =
+      v && v.driverName && v.driverName !== 'Unassigned' ? v.driverName : '';
+    setMaintForm((prev) => ({
+      ...prev,
+      vehicleId: newVehicleId,
+      driverName: autoDriver || prev.driverName,
+    }));
+  };
+
+  const handleAddMaintenanceLog = async (e) => {
+    e.preventDefault();
+    if (!canSubmitMaintenance) return;
+
+    const vid = String(maintForm.vehicleId || '').trim();
+    const repairStr = String(maintForm.repairParts || '').trim();
+    const qtyNum = Number(String(maintForm.qty ?? '1').replace(',', '.').trim());
+    const costNum = Number(String(maintForm.cost ?? '0').replace(',', '.').trim());
+    const dateStr = String(maintForm.maintenanceDate || '').trim();
+
+    if (!vid || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      alert('Please select a vehicle and valid maintenance date.');
+      return;
+    }
+    if (!repairStr) {
+      alert('Please enter Repair / Parts details.');
+      return;
+    }
+    if (Number.isNaN(qtyNum) || qtyNum <= 0) {
+      alert('Please enter a valid quantity greater than 0.');
+      return;
+    }
+    if (Number.isNaN(costNum) || costNum < 0) {
+      alert('Please enter a valid cost.');
+      return;
+    }
+
+    const selectedVehicle = vehicles.find((v) => String(v.id) === vid);
+    const plateStr = String(selectedVehicle?.plateNumber || '')
+      .trim()
+      .toUpperCase();
+    const resolvedDriver =
+      maintForm.driverName.trim() ||
+      (selectedVehicle?.driverName && selectedVehicle.driverName !== 'Unassigned'
+        ? selectedVehicle.driverName
+        : '');
+
+    setMaintSubmitting(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const submitterEmail = session?.user?.email || '';
+      const roleLabel = userRole || 'unknown';
+
+      const payload = {
+        vehicle_id: vid,
+        plate_number: plateStr || null,
+        driver_name: resolvedDriver || null,
+        maintenance_date: dateStr,
+        submitted_at: nowIso,
+        submitted_by_email: submitterEmail,
+        submitted_by_role: roleLabel,
+        logged_by: session?.user?.id || null,
+        place: maintForm.place.trim() || null,
+        repair_parts: repairStr,
+        qty: qtyNum,
+        cost: costNum,
+      };
+
+      const { data, error } = await supabase
+        .from('maintenance_logs')
+        .insert(payload)
+        .select()
+        .single();
+
+      if (error) {
+        alert(`Could not save maintenance record: ${error.message}`);
+        return;
+      }
+
+      const enrichedRow = {
+        ...data,
+        plate_number: data.plate_number || plateStr,
+        driver_name: data.driver_name || resolvedDriver,
+        submitted_at: data.submitted_at || data.created_at || nowIso,
+        submitted_by_email: data.submitted_by_email || submitterEmail,
+        submitted_by_role: data.submitted_by_role || roleLabel,
+      };
+
+      setMaintenanceLogs((prev) => [enrichedRow, ...prev]);
+      setMaintForm((prev) => ({
+        ...emptyMaintenanceForm,
+        vehicleId: prev.vehicleId,
+        driverName: resolvedDriver,
+      }));
+    } finally {
+      setMaintSubmitting(false);
+    }
+  };
+
+  const handleStartEditMaintenanceLog = (item) => {
+    if (!canEditMaintenance) return;
+    setEditingMaintId(item.id);
+    setMaintEditForm({
+      vehicleId: String(item.vehicle_id || ''),
+      driverName: item.driver_name || '',
+      maintenanceDate: String(
+        item.maintenance_date || getTodayDateStr()
+      ).slice(0, 10),
+      place: item.place || '',
+      repairParts: item.repair_parts || '',
+      qty: item.qty ?? '1',
+      cost: item.cost ?? '0',
+    });
+  };
+
+  const handleCancelEditMaintenanceLog = () => {
+    setEditingMaintId(null);
+    setMaintEditForm(emptyMaintenanceEditForm);
+  };
+
+  const handleUpdateMaintenanceLog = async (e) => {
+    e.preventDefault();
+    if (!canEditMaintenance || !editingMaintId) return;
+
+    const vid = String(maintEditForm.vehicleId || '').trim();
+    const repairStr = String(maintEditForm.repairParts || '').trim();
+    const qtyNum = Number(
+      String(maintEditForm.qty ?? '1').replace(',', '.').trim()
+    );
+    const costNum = Number(
+      String(maintEditForm.cost ?? '0').replace(',', '.').trim()
+    );
+    const dateStr = String(maintEditForm.maintenanceDate || '').trim();
+
+    if (!vid || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      alert('Please select a vehicle and valid maintenance date.');
+      return;
+    }
+    if (!repairStr || Number.isNaN(qtyNum) || qtyNum <= 0) {
+      alert('Please enter Repair / Parts and a valid quantity.');
+      return;
+    }
+
+    const selectedVehicle = vehicles.find((v) => String(v.id) === vid);
+    const plateStr = String(selectedVehicle?.plateNumber || '')
+      .trim()
+      .toUpperCase();
+
+    setMaintUpdating(true);
+    try {
+      const payload = {
+        vehicle_id: vid,
+        plate_number: plateStr || null,
+        driver_name: maintEditForm.driverName.trim() || null,
+        maintenance_date: dateStr,
+        place: maintEditForm.place.trim() || null,
+        repair_parts: repairStr,
+        qty: qtyNum,
+        cost: Number.isNaN(costNum) ? 0 : costNum,
+      };
+
+      const { data, error } = await supabase
+        .from('maintenance_logs')
+        .update(payload)
+        .eq('id', editingMaintId)
+        .select()
+        .single();
+
+      if (error) {
+        alert(`Could not update maintenance record: ${error.message}`);
+        return;
+      }
+
+      setMaintenanceLogs((prev) =>
+        prev.map((row) =>
+          row.id === editingMaintId
+            ? { ...row, ...data, plate_number: data.plate_number || plateStr }
+            : row
+        )
+      );
+      handleCancelEditMaintenanceLog();
+    } finally {
+      setMaintUpdating(false);
+    }
+  };
+
+  const handleDeleteMaintenanceLog = async (id) => {
+    if (!canDeleteAny) return;
+    const { error } = await supabase
+      .from('maintenance_logs')
+      .delete()
+      .eq('id', id);
+    if (error) {
+      alert(`Could not delete maintenance record: ${error.message}`);
+      return;
+    }
+    if (editingMaintId === id) {
+      handleCancelEditMaintenanceLog();
+    }
+    setMaintenanceLogs((prev) => prev.filter((item) => item.id !== id));
+  };
+
   const vehicleById = new Map(vehicles.map((v) => [String(v.id), v]));
 
   const operationOptions = Array.from(
@@ -1287,6 +1566,42 @@ export default function App() {
 
     return true;
   });
+
+  const roleScopedMaintenanceLogs = isDriver
+    ? maintenanceLogs.filter(
+        (m) =>
+          String(m.submitted_by_email || '')
+            .trim()
+            .toLowerCase() === currentUserEmailLower
+      )
+    : maintenanceLogs;
+
+  const filteredMaintenanceLogs = roleScopedMaintenanceLogs.filter((m) => {
+    const itemDate = String(m.maintenance_date || '').slice(0, 10);
+
+    if (
+      maintVehicleFilter !== 'All' &&
+      String(m.vehicle_id || '') !== maintVehicleFilter
+    ) {
+      return false;
+    }
+
+    if (maintDateFrom && (!itemDate || itemDate < maintDateFrom)) {
+      return false;
+    }
+
+    if (maintDateTo && (!itemDate || itemDate > maintDateTo)) {
+      return false;
+    }
+
+    return true;
+  });
+
+  const totalMaintenanceCost = filteredMaintenanceLogs.reduce(
+    (sum, item) =>
+      sum + Number(item.qty || 1) * Number(item.cost || 0),
+    0
+  );
 
   const alertCount = vehicles.filter((v) => {
     const insTone = getExpiryStatus(v.insuranceExpiry).tone;
@@ -1577,6 +1892,90 @@ export default function App() {
     triggerFileDownload(blob, `odometer-readings${suffix}-${dateStamp}.xls`);
   };
 
+  const buildMaintenanceExportRows = (rowsToExport) =>
+    rowsToExport.map((item) => {
+      const v = vehicleById.get(String(item.vehicle_id));
+      const qtyVal = Number(item.qty || 1);
+      const unitCostVal = Number(item.cost || 0);
+      return {
+        'Maintenance Date': item.maintenance_date || '',
+        'Submitted Date & Time': formatDateTime(
+          item.submitted_at || item.created_at || ''
+        ),
+        'Submitted Account': item.submitted_by_email || '-',
+        'Plate Number': v
+          ? v.plateNumber
+          : item.plate_number || String(item.vehicle_id || ''),
+        'Make & Model': v ? v.makeModel : '',
+        Driver: item.driver_name || v?.driverName || '-',
+        Place: item.place || '-',
+        'Repair / Parts': item.repair_parts || '',
+        Qty: qtyVal,
+        'Unit Cost': unitCostVal.toFixed(2),
+        'Total Cost': (qtyVal * unitCostVal).toFixed(2),
+      };
+    });
+
+  const handleDownloadMaintenanceCSV = () => {
+    if (filteredMaintenanceLogs.length === 0) return;
+    const rows = buildMaintenanceExportRows(filteredMaintenanceLogs);
+    const csvLines = [
+      MAINTENANCE_EXPORT_HEADERS.map(escapeCsvCell).join(','),
+      ...rows.map((row) =>
+        MAINTENANCE_EXPORT_HEADERS.map((h) => escapeCsvCell(row[h])).join(',')
+      ),
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    triggerFileDownload(blob, `maintenance-logs-${getTodayDateStr()}.csv`);
+  };
+
+  const handleDownloadMaintenanceExcel = () => {
+    if (filteredMaintenanceLogs.length === 0) return;
+    const rows = buildMaintenanceExportRows(filteredMaintenanceLogs);
+
+    const headerHtml = MAINTENANCE_EXPORT_HEADERS.map(
+      (h) =>
+        `<th style="background:#e2e8f0;font-weight:bold;border:1px solid #cbd5e1;padding:6px;">${escapeHtmlCell(
+          h
+        )}</th>`
+    ).join('');
+
+    const bodyHtml = rows
+      .map(
+        (row) =>
+          `<tr>${MAINTENANCE_EXPORT_HEADERS.map(
+            (h) =>
+              `<td style="border:1px solid #cbd5e1;padding:6px;">${escapeHtmlCell(
+                row[h]
+              )}</td>`
+          ).join('')}</tr>`
+      )
+      .join('');
+
+    const htmlDoc = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office"
+            xmlns:x="urn:schemas-microsoft-com:office:excel"
+            xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta charset="UTF-8" />
+        </head>
+        <body>
+          <table>
+            <thead><tr>${headerHtml}</tr></thead>
+            <tbody>${bodyHtml}</tbody>
+          </table>
+        </body>
+      </html>
+    `;
+
+    const blob = new Blob(['\uFEFF' + htmlDoc], {
+      type: 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    triggerFileDownload(blob, `maintenance-logs-${getTodayDateStr()}.xls`);
+  };
+
   const handleDownloadTemplate = () => {
     const templateHeaders = [
       'Plate Number',
@@ -1851,6 +2250,16 @@ export default function App() {
             }}
           >
             Monthly Odometer ({roleScopedOdometerReadings.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('maintenance')}
+            style={{
+              ...styles.tabBtn,
+              ...(activeTab === 'maintenance' ? styles.tabBtnActive : {}),
+            }}
+          >
+            Maintenance ({roleScopedMaintenanceLogs.length})
           </button>
         </nav>
 
@@ -3126,6 +3535,506 @@ export default function App() {
                                       type="button"
                                       onClick={() =>
                                         handleDeleteOdometerReading(r.id)
+                                      }
+                                      style={styles.deleteBtn}
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {activeTab === 'maintenance' && (
+          <>
+            {canSubmitMaintenance && (
+              <form onSubmit={handleAddMaintenanceLog} style={styles.card}>
+                <h2 style={styles.sectionTitle}>Log Vehicle Maintenance</h2>
+                <div style={styles.grid}>
+                  <div style={styles.field}>
+                    <label style={styles.label}>Vehicle *</label>
+                    <select
+                      style={styles.input}
+                      value={maintForm.vehicleId}
+                      onChange={(e) => handleMaintVehicleChange(e.target.value)}
+                      required
+                    >
+                      <option value="">Select vehicle</option>
+                      {vehicles.map((v) => (
+                        <option key={v.id} value={String(v.id)}>
+                          {v.plateNumber} — {v.makeModel}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Driver</label>
+                    <input
+                      style={styles.input}
+                      placeholder="e.g., Kasun Perera"
+                      value={maintForm.driverName}
+                      onChange={(e) =>
+                        setMaintForm((prev) => ({
+                          ...prev,
+                          driverName: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Date *</label>
+                    <input
+                      style={styles.input}
+                      type="date"
+                      value={maintForm.maintenanceDate}
+                      onChange={(e) =>
+                        setMaintForm((prev) => ({
+                          ...prev,
+                          maintenanceDate: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Submitted Account (Auto)</label>
+                    <input
+                      style={{
+                        ...styles.input,
+                        backgroundColor: '#f8fafc',
+                        color: '#475569',
+                      }}
+                      type="text"
+                      value={session.user.email || ''}
+                      readOnly
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>
+                      Submitted Date &amp; Time (Auto)
+                    </label>
+                    <input
+                      style={{
+                        ...styles.input,
+                        backgroundColor: '#f8fafc',
+                        color: '#475569',
+                      }}
+                      type="text"
+                      value={formatDateTime(new Date().toISOString())}
+                      readOnly
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Place</label>
+                    <input
+                      style={styles.input}
+                      placeholder="e.g., United Motors Workshop"
+                      value={maintForm.place}
+                      onChange={(e) =>
+                        setMaintForm((prev) => ({
+                          ...prev,
+                          place: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Repair / Parts *</label>
+                    <input
+                      style={styles.input}
+                      placeholder="e.g., Brake pads & engine oil filter"
+                      value={maintForm.repairParts}
+                      onChange={(e) =>
+                        setMaintForm((prev) => ({
+                          ...prev,
+                          repairParts: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Qty *</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="1"
+                      value={maintForm.qty}
+                      onChange={(e) =>
+                        setMaintForm((prev) => ({
+                          ...prev,
+                          qty: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
+
+                  <div style={styles.field}>
+                    <label style={styles.label}>Cost *</label>
+                    <input
+                      style={styles.input}
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="e.g., 12500"
+                      value={maintForm.cost}
+                      onChange={(e) =>
+                        setMaintForm((prev) => ({
+                          ...prev,
+                          cost: e.target.value,
+                        }))
+                      }
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div style={styles.formActions}>
+                  <button
+                    type="submit"
+                    style={styles.primaryBtn}
+                    disabled={maintSubmitting}
+                  >
+                    {maintSubmitting ? 'Saving...' : 'Save Maintenance Log'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div style={styles.filterBar}>
+              <div style={styles.field}>
+                <label style={styles.label}>Vehicle Number</label>
+                <select
+                  style={styles.input}
+                  value={maintVehicleFilter}
+                  onChange={(e) => setMaintVehicleFilter(e.target.value)}
+                >
+                  <option value="All">All Vehicles</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={String(v.id)}>
+                      {v.plateNumber} ({v.makeModel})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>From Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  value={maintDateFrom}
+                  onChange={(e) => setMaintDateFrom(e.target.value)}
+                />
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>To Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  value={maintDateTo}
+                  onChange={(e) => setMaintDateTo(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div style={styles.card}>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  marginBottom: '16px',
+                }}
+              >
+                <h2 style={{ ...styles.sectionTitle, margin: 0 }}>
+                  Maintenance Logs ({filteredMaintenanceLogs.length} entries | Total
+                  Cost: {totalMaintenanceCost.toFixed(2)})
+                  {isDriver ? ' — Your Submitted Records Only' : ''}
+                </h2>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    alignItems: 'center',
+                  }}
+                >
+                  {(maintVehicleFilter !== 'All' ||
+                    maintDateFrom ||
+                    maintDateTo) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMaintVehicleFilter('All');
+                        setMaintDateFrom('');
+                        setMaintDateTo('');
+                      }}
+                      style={styles.secondaryBtn}
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadMaintenanceCSV}
+                    style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
+                    disabled={filteredMaintenanceLogs.length === 0}
+                  >
+                    <DownloadIcon />
+                    <span>Download Maintenance CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadMaintenanceExcel}
+                    style={{ ...styles.excelBtn, ...styles.iconBtn }}
+                    disabled={filteredMaintenanceLogs.length === 0}
+                  >
+                    <DownloadIcon />
+                    <span>Download Maintenance Excel (.xls)</span>
+                  </button>
+                </div>
+              </div>
+
+              {filteredMaintenanceLogs.length === 0 ? (
+                <p style={styles.emptyText}>
+                  No maintenance logs match the selected filters.
+                </p>
+              ) : (
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th style={styles.th}>Date</th>
+                        <th style={styles.th}>Vehicle</th>
+                        <th style={styles.th}>Driver</th>
+                        <th style={styles.th}>Submitted Date &amp; Time</th>
+                        <th style={styles.th}>Submitted Account</th>
+                        <th style={styles.th}>Place</th>
+                        <th style={styles.th}>Repair / Parts</th>
+                        <th style={styles.th}>Qty</th>
+                        <th style={styles.th}>Cost</th>
+                        {(canEditMaintenance || canDeleteAny) && (
+                          <th style={styles.th}>Actions</th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredMaintenanceLogs.map((item) => {
+                        const v = vehicleById.get(String(item.vehicle_id));
+                        const submittedStamp =
+                          item.submitted_at || item.created_at;
+                        const isEditingMaintRow =
+                          canEditMaintenance && editingMaintId === item.id;
+
+                        if (isEditingMaintRow) {
+                          return (
+                            <tr
+                              key={item.id}
+                              style={{ backgroundColor: '#f8fafc' }}
+                            >
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  type="date"
+                                  value={maintEditForm.maintenanceDate}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      maintenanceDate: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <select
+                                  style={styles.input}
+                                  value={maintEditForm.vehicleId}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      vehicleId: e.target.value,
+                                    }))
+                                  }
+                                >
+                                  {vehicles.map((veh) => (
+                                    <option key={veh.id} value={String(veh.id)}>
+                                      {veh.plateNumber} ({veh.makeModel})
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  value={maintEditForm.driverName}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      driverName: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Driver"
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                {submittedStamp
+                                  ? formatDateTime(submittedStamp)
+                                  : '-'}
+                              </td>
+                              <td style={styles.td}>
+                                {item.submitted_by_email || '-'}
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  value={maintEditForm.place}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      place: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Place"
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  value={maintEditForm.repairParts}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      repairParts: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Repair / Parts"
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={{ ...styles.input, width: '80px' }}
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  value={maintEditForm.qty}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      qty: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={{ ...styles.input, width: '100px' }}
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={maintEditForm.cost}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      cost: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <div style={styles.rowActions}>
+                                  <button
+                                    type="button"
+                                    onClick={handleUpdateMaintenanceLog}
+                                    style={styles.primaryBtn}
+                                    disabled={maintUpdating}
+                                  >
+                                    {maintUpdating ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditMaintenanceLog}
+                                    style={styles.secondaryBtn}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return (
+                          <tr key={item.id}>
+                            <td style={styles.td}>
+                              <strong>
+                                {formatDisplayDate(item.maintenance_date)}
+                              </strong>
+                            </td>
+                            <td style={styles.td}>
+                              {v
+                                ? `${v.plateNumber} (${v.makeModel})`
+                                : item.plate_number || item.vehicle_id}
+                            </td>
+                            <td style={styles.td}>
+                              {item.driver_name || v?.driverName || '-'}
+                            </td>
+                            <td style={styles.td}>
+                              {submittedStamp
+                                ? formatDateTime(submittedStamp)
+                                : '-'}
+                            </td>
+                            <td style={styles.td}>
+                              {item.submitted_by_email || '-'}
+                            </td>
+                            <td style={styles.td}>{item.place || '-'}</td>
+                            <td style={styles.td}>{item.repair_parts}</td>
+                            <td style={styles.td}>{Number(item.qty || 1)}</td>
+                            <td style={styles.td}>
+                              {Number(item.cost || 0).toFixed(2)}
+                            </td>
+                            {(canEditMaintenance || canDeleteAny) && (
+                              <td style={styles.td}>
+                                <div style={styles.rowActions}>
+                                  {canEditMaintenance && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartEditMaintenanceLog(item)
+                                      }
+                                      style={styles.editBtn}
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                  {canDeleteAny && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteMaintenanceLog(item.id)
                                       }
                                       style={styles.deleteBtn}
                                     >
