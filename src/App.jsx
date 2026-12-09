@@ -393,9 +393,15 @@ function getRoleBadgeInfo(role, loading) {
     };
   }
   switch (role) {
+    case 'admin':
+      return {
+        label: 'ADMIN (Full Access)',
+        bg: '#fae8ff',
+        color: '#86198f',
+      };
     case 'manager':
       return {
-        label: 'MANAGER (Full Access)',
+        label: 'MANAGER (Add & Edit — No Delete)',
         bg: '#dcfce7',
         color: '#166534',
       };
@@ -461,10 +467,16 @@ export default function App() {
 
   const fileInputRef = useRef(null);
 
-  const canManageVehicles = userRole === 'manager';
-  const canManageFuel = userRole === 'manager' || userRole === 'supervisor';
+  const isAdmin = userRole === 'admin';
+  const canManageVehicles = userRole === 'admin' || userRole === 'manager';
+  const canManageFuel =
+    userRole === 'admin' || userRole === 'manager' || userRole === 'supervisor';
   const canSubmitOdometer =
-    userRole === 'manager' || userRole === 'supervisor' || userRole === 'driver';
+    userRole === 'admin' ||
+    userRole === 'manager' ||
+    userRole === 'supervisor' ||
+    userRole === 'driver';
+  const canDeleteAny = isAdmin;
 
   const loadAllData = useCallback(async (activeSession) => {
     if (!activeSession?.user) {
@@ -709,7 +721,7 @@ export default function App() {
   };
 
   const handleDelete = async (id) => {
-    if (!canManageVehicles) return;
+    if (!canDeleteAny) return;
 
     const { error } = await supabase.from('vehicles').delete().eq('id', id);
     if (error) {
@@ -817,7 +829,7 @@ export default function App() {
   };
 
   const handleDeleteFuelLog = async (id) => {
-    if (!canManageFuel) return;
+    if (!canDeleteAny) return;
     const { error } = await supabase.from('fuel_logs').delete().eq('id', id);
     if (error) {
       alert(`Could not delete fuel log: ${error.message}`);
@@ -889,6 +901,19 @@ export default function App() {
     } finally {
       setOdoSubmitting(false);
     }
+  };
+
+  const handleDeleteOdometerReading = async (id) => {
+    if (!canDeleteAny) return;
+    const { error } = await supabase
+      .from('monthly_odometer_readings')
+      .delete()
+      .eq('id', id);
+    if (error) {
+      alert(`Could not delete odometer reading: ${error.message}`);
+      return;
+    }
+    setOdometerReadings((prev) => prev.filter((item) => item.id !== id));
   };
 
   const vehicleById = new Map(vehicles.map((v) => [String(v.id), v]));
@@ -1730,13 +1755,15 @@ export default function App() {
                                   >
                                     Edit
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDelete(v.id)}
-                                    style={styles.deleteBtn}
-                                  >
-                                    Delete
-                                  </button>
+                                  {canDeleteAny && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDelete(v.id)}
+                                      style={styles.deleteBtn}
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             )}
@@ -1944,7 +1971,7 @@ export default function App() {
                         <th style={styles.th}>Cost</th>
                         <th style={styles.th}>Odometer (km)</th>
                         <th style={styles.th}>Station / Notes</th>
-                        {canManageFuel && <th style={styles.th}>Actions</th>}
+                        {canDeleteAny && <th style={styles.th}>Actions</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -1984,7 +2011,7 @@ export default function App() {
                             <td style={styles.td}>
                               {item.station_or_notes || '-'}
                             </td>
-                            {canManageFuel && (
+                            {canDeleteAny && (
                               <td style={styles.td}>
                                 <button
                                   type="button"
@@ -2132,6 +2159,7 @@ export default function App() {
                         <th style={styles.th}>Odometer (km)</th>
                         <th style={styles.th}>Submitted By</th>
                         <th style={styles.th}>Notes</th>
+                        {canDeleteAny && <th style={styles.th}>Actions</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -2154,6 +2182,19 @@ export default function App() {
                               {r.submitted_by_name || '-'}
                             </td>
                             <td style={styles.td}>{r.notes || '-'}</td>
+                            {canDeleteAny && (
+                              <td style={styles.td}>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleDeleteOdometerReading(r.id)
+                                  }
+                                  style={styles.deleteBtn}
+                                >
+                                  Delete
+                                </button>
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
