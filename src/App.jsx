@@ -476,7 +476,7 @@ function getRoleBadgeInfo(role, loading) {
       };
     case 'driver':
       return {
-        label: 'DRIVER (Own Odometer Records)',
+        label: 'DRIVER (Fuel, Odometer & Own Records)',
         bg: '#fef3c7',
         color: '#92400e',
       };
@@ -548,7 +548,10 @@ export default function App() {
   const isDriver = userRole === 'driver';
   const canManageVehicles = userRole === 'admin' || userRole === 'manager';
   const canManageFuel =
-    userRole === 'admin' || userRole === 'manager' || userRole === 'supervisor';
+    userRole === 'admin' ||
+    userRole === 'manager' ||
+    userRole === 'supervisor' ||
+    userRole === 'driver';
   const canEditFuel = isAdmin;
   const canSubmitOdometer =
     userRole === 'admin' ||
