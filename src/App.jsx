@@ -30,6 +30,27 @@ const FUEL_EXPORT_HEADERS = [
   'Station / Notes',
 ];
 
+function DownloadIcon({ size = 15 }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="7 10 12 15 17 10" />
+      <line x1="12" y1="15" x2="12" y2="3" />
+    </svg>
+  );
+}
+
 function formatDisplayDate(dateStr) {
   if (!dateStr) return '';
   const d = new Date(`${String(dateStr).slice(0, 10)}T00:00:00`);
@@ -42,11 +63,8 @@ function formatDateTime(dateTimeStr) {
   return Number.isNaN(d.getTime()) ? String(dateTimeStr) : d.toLocaleString();
 }
 
-function getCurrentMonthYm() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
+function getTodayDateStr() {
+  return new Date().toISOString().slice(0, 10);
 }
 
 function getExpiryStatus(dateStr) {
@@ -368,7 +386,7 @@ const emptyForm = {
 
 const emptyFuelForm = {
   vehicleId: '',
-  fuelDate: new Date().toISOString().slice(0, 10),
+  fuelDate: getTodayDateStr(),
   hireDetails: '',
   liters: '',
   cost: '',
@@ -378,7 +396,7 @@ const emptyFuelForm = {
 
 const emptyOdometerForm = {
   vehicleId: '',
-  readingMonth: getCurrentMonthYm(),
+  readingDate: getTodayDateStr(),
   odometerKm: '',
   submittedByName: '',
   notes: '',
@@ -529,6 +547,7 @@ export default function App() {
         supabase
           .from('monthly_odometer_readings')
           .select('*')
+          .order('reading_date', { ascending: false, nullsFirst: false })
           .order('reading_month', { ascending: false })
           .order('id', { ascending: false }),
       ]);
@@ -846,10 +865,10 @@ export default function App() {
     const kmNum = Number(
       String(odoForm.odometerKm ?? '').replace(',', '.').trim()
     );
-    const monthStr = odoForm.readingMonth.trim();
+    const dateStr = String(odoForm.readingDate || '').trim();
 
-    if (!vid || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthStr)) {
-      alert('Please choose a vehicle and valid month (YYYY-MM).');
+    if (!vid || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      alert('Please choose a vehicle and valid date (YYYY-MM-DD).');
       return;
     }
     if (Number.isNaN(kmNum) || kmNum < 0) {
@@ -861,7 +880,8 @@ export default function App() {
     try {
       const payload = {
         vehicle_id: vid,
-        reading_month: monthStr,
+        reading_date: dateStr,
+        reading_month: dateStr.slice(0, 7),
         odometer_km: kmNum,
         submitted_by_name:
           odoForm.submittedByName.trim() || session?.user?.email || '',
@@ -871,27 +891,16 @@ export default function App() {
 
       const { data, error } = await supabase
         .from('monthly_odometer_readings')
-        .upsert(payload, { onConflict: 'vehicle_id,reading_month' })
+        .insert(payload)
         .select()
         .single();
 
       if (error) {
-        alert(`Could not save monthly odometer reading: ${error.message}`);
+        alert(`Could not save odometer reading: ${error.message}`);
         return;
       }
 
-      setOdometerReadings((prev) => {
-        const filtered = prev.filter(
-          (r) =>
-            !(
-              r.vehicle_id === data.vehicle_id &&
-              r.reading_month === data.reading_month
-            )
-        );
-        return [data, ...filtered].sort((a, b) =>
-          b.reading_month.localeCompare(a.reading_month)
-        );
-      });
+      setOdometerReadings((prev) => [data, ...prev]);
 
       setOdoForm((prev) => ({
         ...prev,
@@ -980,7 +989,7 @@ export default function App() {
     const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
       type: 'text/csv;charset=utf-8;',
     });
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = getTodayDateStr();
     triggerFileDownload(blob, `vehicle-registry-${dateStamp}.csv`);
   };
 
@@ -1027,7 +1036,7 @@ export default function App() {
     const blob = new Blob(['\uFEFF' + htmlDoc], {
       type: 'application/vnd.ms-excel;charset=utf-8;',
     });
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = getTodayDateStr();
     triggerFileDownload(blob, `vehicle-registry-${dateStamp}.xls`);
   };
 
@@ -1062,7 +1071,7 @@ export default function App() {
     const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
       type: 'text/csv;charset=utf-8;',
     });
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = getTodayDateStr();
     triggerFileDownload(blob, `fuel-logs-${dateStamp}.csv`);
   };
 
@@ -1108,7 +1117,7 @@ export default function App() {
     const blob = new Blob(['\uFEFF' + htmlDoc], {
       type: 'application/vnd.ms-excel;charset=utf-8;',
     });
-    const dateStamp = new Date().toISOString().slice(0, 10);
+    const dateStamp = getTodayDateStr();
     triggerFileDownload(blob, `fuel-logs-${dateStamp}.xls`);
   };
 
@@ -1374,25 +1383,28 @@ export default function App() {
             <button
               type="button"
               onClick={handleDownloadTemplate}
-              style={styles.secondaryBtn}
+              style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
             >
-              Download Template
+              <DownloadIcon />
+              <span>Download Template</span>
             </button>
             <button
               type="button"
               onClick={handleDownloadCSV}
-              style={styles.secondaryBtn}
+              style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
               disabled={filteredVehicles.length === 0}
             >
-              Download CSV
+              <DownloadIcon />
+              <span>Download CSV</span>
             </button>
             <button
               type="button"
               onClick={handleDownloadExcel}
-              style={styles.excelBtn}
+              style={{ ...styles.excelBtn, ...styles.iconBtn }}
               disabled={filteredVehicles.length === 0}
             >
-              Download Excel (.xls)
+              <DownloadIcon />
+              <span>Download Excel (.xls)</span>
             </button>
             <button
               type="button"
@@ -1939,18 +1951,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleDownloadFuelCSV}
-                    style={styles.secondaryBtn}
+                    style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
                     disabled={fuelLogs.length === 0}
                   >
-                    Download Fuel CSV
+                    <DownloadIcon />
+                    <span>Download Fuel CSV</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleDownloadFuelExcel}
-                    style={styles.excelBtn}
+                    style={{ ...styles.excelBtn, ...styles.iconBtn }}
                     disabled={fuelLogs.length === 0}
                   >
-                    Download Fuel Excel (.xls)
+                    <DownloadIcon />
+                    <span>Download Fuel Excel (.xls)</span>
                   </button>
                 </div>
               </div>
@@ -2064,15 +2078,15 @@ export default function App() {
                   </div>
 
                   <div style={styles.field}>
-                    <label style={styles.label}>Month (YYYY-MM) *</label>
+                    <label style={styles.label}>Date (YYYY-MM-DD) *</label>
                     <input
                       style={styles.input}
-                      type="month"
-                      value={odoForm.readingMonth}
+                      type="date"
+                      value={odoForm.readingDate}
                       onChange={(e) =>
                         setOdoForm((prev) => ({
                           ...prev,
-                          readingMonth: e.target.value,
+                          readingDate: e.target.value,
                         }))
                       }
                       required
@@ -2154,7 +2168,7 @@ export default function App() {
                   <table style={styles.table}>
                     <thead>
                       <tr>
-                        <th style={styles.th}>Month</th>
+                        <th style={styles.th}>Date</th>
                         <th style={styles.th}>Vehicle</th>
                         <th style={styles.th}>Odometer (km)</th>
                         <th style={styles.th}>Submitted By</th>
@@ -2168,7 +2182,11 @@ export default function App() {
                         return (
                           <tr key={r.id}>
                             <td style={styles.td}>
-                              <strong>{r.reading_month}</strong>
+                              <strong>
+                                {r.reading_date
+                                  ? formatDisplayDate(r.reading_date)
+                                  : r.reading_month}
+                              </strong>
                             </td>
                             <td style={styles.td}>
                               {v
@@ -2415,6 +2433,11 @@ const styles = {
     fontSize: '13px',
     fontWeight: 600,
     cursor: 'pointer',
+  },
+  iconBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
   },
   signOutBtn: {
     backgroundColor: '#ffffff',
