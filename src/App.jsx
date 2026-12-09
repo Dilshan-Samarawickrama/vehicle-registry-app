@@ -991,17 +991,6 @@ export default function App() {
 
   const handleSaveOdometerReading = async (e) => {
     e.preventDefault();
-    const submitterEmail = session?.user?.email || '';
-      const payload = {
-        vehicle_id: vid,
-        plate_number: plateStr,
-        reading_date: dateStr,
-        reading_month: dateStr.slice(0, 7),
-        odometer_km: kmNum,
-        submitted_by_name: submitterEmail,
-        submitted_by_role: userRole || 'unknown',
-        notes: odoForm.notes.trim() || null,
-      };
     if (!canSubmitOdometer) return;
 
     const vid = String(odoForm.vehicleId || '').trim();
@@ -1032,6 +1021,7 @@ export default function App() {
     setOdoSubmitting(true);
     try {
       const submitterEmail = session?.user?.email || '';
+      const roleLabel = userRole || 'unknown';
       const payload = {
         vehicle_id: vid,
         plate_number: plateStr,
@@ -1039,6 +1029,7 @@ export default function App() {
         reading_month: dateStr.slice(0, 7),
         odometer_km: kmNum,
         submitted_by_name: submitterEmail,
+        submitted_by_role: roleLabel,
         notes: odoForm.notes.trim() || null,
       };
 
@@ -1057,6 +1048,7 @@ export default function App() {
         ...data,
         plate_number: data.plate_number || plateStr,
         submitted_by_name: data.submitted_by_name || submitterEmail,
+        submitted_by_role: data.submitted_by_role || roleLabel,
       };
 
       setOdometerReadings((prev) => [enrichedRow, ...prev]);
