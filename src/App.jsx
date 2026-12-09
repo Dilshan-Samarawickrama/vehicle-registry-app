@@ -8,6 +8,7 @@ const EXPORT_HEADERS = [
   'Year',
   'Chassis Number',
   'Engine Number',
+  'Allocated Operation',
   'Insurance Expiry Date',
   'Insurance Status',
   'Revenue License Expiry Date',
@@ -23,6 +24,7 @@ const FUEL_EXPORT_HEADERS = [
   'Submitted By',
   'Plate Number',
   'Make & Model',
+  'Allocated Operation',
   'Hire Details',
   'Liters',
   'Cost',
@@ -128,6 +130,7 @@ function buildExportRows(vehicleList) {
       Year: v.year || '',
       'Chassis Number': v.chassisNumber || '',
       'Engine Number': v.engineNumber || '',
+      'Allocated Operation': v.allocatedOperation || '',
       'Insurance Expiry Date': v.insuranceExpiry || '',
       'Insurance Status': insStatus.label,
       'Revenue License Expiry Date': v.revenueLicenseExpiry || '',
@@ -258,6 +261,7 @@ function dbRowToVehicle(row) {
     year: row.year || '',
     chassisNumber: row.chassis_number || '',
     engineNumber: row.engine_number || '',
+    allocatedOperation: row.allocated_operation || '',
     insuranceExpiry: row.insurance_expiry || '',
     revenueLicenseExpiry: row.revenue_license_expiry || '',
     driverName: row.driver_name || 'Unassigned',
@@ -274,6 +278,9 @@ function vehicleToDbPayload(v) {
     year: v.year ? String(v.year).trim() : null,
     chassis_number: v.chassisNumber ? v.chassisNumber.trim().toUpperCase() : null,
     engine_number: v.engineNumber ? v.engineNumber.trim().toUpperCase() : null,
+    allocated_operation: v.allocatedOperation
+      ? v.allocatedOperation.trim()
+      : null,
     insurance_expiry: normalizeDateInput(v.insuranceExpiry),
     revenue_license_expiry: normalizeDateInput(v.revenueLicenseExpiry),
     driver_name: v.driverName ? v.driverName.trim() : 'Unassigned',
@@ -302,6 +309,11 @@ function mapRowsToVehicles(matrix) {
     year: findCol(['Year']),
     chassisNumber: findCol(['Chassis Number', 'Chassis No.', 'Chassis']),
     engineNumber: findCol(['Engine Number', 'Engine No.', 'Engine']),
+    allocatedOperation: findCol([
+      'Allocated Operation',
+      'Operation',
+      'Route / Operation',
+    ]),
     insuranceExpiry: findCol([
       'Insurance Expiry Date',
       'Insurance Expiry',
@@ -351,6 +363,10 @@ function mapRowsToVehicles(matrix) {
         colMap.engineNumber !== -1
           ? String(row[colMap.engineNumber] || '').trim().toUpperCase()
           : '',
+      allocatedOperation:
+        colMap.allocatedOperation !== -1
+          ? String(row[colMap.allocatedOperation] || '').trim()
+          : '',
       insuranceExpiry:
         colMap.insuranceExpiry !== -1
           ? normalizeDateInput(row[colMap.insuranceExpiry]) || ''
@@ -378,6 +394,7 @@ const emptyForm = {
   year: '',
   chassisNumber: '',
   engineNumber: '',
+  allocatedOperation: '',
   insuranceExpiry: '',
   revenueLicenseExpiry: '',
   driverName: '',
@@ -473,6 +490,11 @@ export default function App() {
 
   const [fuelForm, setFuelForm] = useState(emptyFuelForm);
   const [fuelSubmitting, setFuelSubmitting] = useState(false);
+
+  const [fuelVehicleFilter, setFuelVehicleFilter] = useState('All');
+  const [fuelDateFrom, setFuelDateFrom] = useState('');
+  const [fuelDateTo, setFuelDateTo] = useState('');
+  const [fuelOperationFilter, setFuelOperationFilter] = useState('All');
 
   const [odoForm, setOdoForm] = useState(emptyOdometerForm);
   const [odoSubmitting, setOdoSubmitting] = useState(false);
@@ -645,6 +667,10 @@ export default function App() {
     setSearchQuery('');
     setStatusFilter('All');
     setExpiryFilter('All');
+    setFuelVehicleFilter('All');
+    setFuelDateFrom('');
+    setFuelDateTo('');
+    setFuelOperationFilter('All');
     setEditingId(null);
     setForm(emptyForm);
     setImportBanner(null);
@@ -667,6 +693,7 @@ export default function App() {
       year: vehicle.year || '',
       chassisNumber: vehicle.chassisNumber || '',
       engineNumber: vehicle.engineNumber || '',
+      allocatedOperation: vehicle.allocatedOperation || '',
       insuranceExpiry: vehicle.insuranceExpiry || '',
       revenueLicenseExpiry: vehicle.revenueLicenseExpiry || '',
       driverName:
@@ -878,13 +905,13 @@ export default function App() {
 
     setOdoSubmitting(true);
     try {
+      const submitterEmail = session?.user?.email || '';
       const payload = {
         vehicle_id: vid,
         reading_date: dateStr,
         reading_month: dateStr.slice(0, 7),
         odometer_km: kmNum,
-        submitted_by_name:
-          odoForm.submittedByName.trim() || session?.user?.email || '',
+        submitted_by_name: submitterEmail,
         submitted_by: session?.user?.id || null,
         notes: odoForm.notes.trim() || null,
       };
@@ -900,7 +927,12 @@ export default function App() {
         return;
       }
 
-      setOdometerReadings((prev) => [data, ...prev]);
+      const enrichedRow = {
+        ...data,
+        submitted_by_name: data.submitted_by_name || submitterEmail,
+      };
+
+      setOdometerReadings((prev) => [enrichedRow, ...prev]);
 
       setOdoForm((prev) => ({
         ...prev,
@@ -927,6 +959,14 @@ export default function App() {
 
   const vehicleById = new Map(vehicles.map((v) => [String(v.id), v]));
 
+  const operationOptions = Array.from(
+    new Set(
+      vehicles
+        .map((v) => (v.allocatedOperation || '').trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => a.localeCompare(b));
+
   const filteredVehicles = vehicles.filter((v) => {
     const q = searchQuery.toLowerCase();
     const matchesText =
@@ -934,6 +974,7 @@ export default function App() {
       v.makeModel.toLowerCase().includes(q) ||
       v.driverName.toLowerCase().includes(q) ||
       v.vehicleType.toLowerCase().includes(q) ||
+      (v.allocatedOperation || '').toLowerCase().includes(q) ||
       (v.chassisNumber || '').toLowerCase().includes(q) ||
       (v.engineNumber || '').toLowerCase().includes(q);
 
@@ -955,6 +996,37 @@ export default function App() {
     return matchesText && matchesStatus && matchesExpiry;
   });
 
+  const filteredFuelLogs = fuelLogs.filter((item) => {
+    const v = vehicleById.get(String(item.vehicle_id));
+    const itemDate = String(item.fuel_date || '').slice(0, 10);
+    const itemOperation = (v?.allocatedOperation || '').trim();
+
+    if (
+      fuelVehicleFilter !== 'All' &&
+      String(item.vehicle_id || '') !== fuelVehicleFilter
+    ) {
+      return false;
+    }
+
+    if (fuelDateFrom && (!itemDate || itemDate < fuelDateFrom)) {
+      return false;
+    }
+
+    if (fuelDateTo && (!itemDate || itemDate > fuelDateTo)) {
+      return false;
+    }
+
+    if (fuelOperationFilter !== 'All') {
+      if (fuelOperationFilter === '__UNASSIGNED__') {
+        if (itemOperation !== '') return false;
+      } else if (itemOperation !== fuelOperationFilter) {
+        return false;
+      }
+    }
+
+    return true;
+  });
+
   const alertCount = vehicles.filter((v) => {
     const insTone = getExpiryStatus(v.insuranceExpiry).tone;
     const revTone = getExpiryStatus(v.revenueLicenseExpiry).tone;
@@ -966,11 +1038,11 @@ export default function App() {
     );
   }).length;
 
-  const totalFuelLiters = fuelLogs.reduce(
+  const totalFuelLiters = filteredFuelLogs.reduce(
     (sum, item) => sum + Number(item.liters || 0),
     0
   );
-  const totalFuelCost = fuelLogs.reduce(
+  const totalFuelCost = filteredFuelLogs.reduce(
     (sum, item) => sum + Number(item.cost || 0),
     0
   );
@@ -1040,8 +1112,8 @@ export default function App() {
     triggerFileDownload(blob, `vehicle-registry-${dateStamp}.xls`);
   };
 
-  const buildFuelExportRows = () =>
-    fuelLogs.map((item) => {
+  const buildFuelExportRows = (rowsToExport) =>
+    rowsToExport.map((item) => {
       const v = vehicleById.get(String(item.vehicle_id));
       const recordedStamp = item.logged_at || item.created_at || '';
       return {
@@ -1051,6 +1123,7 @@ export default function App() {
           item.submitted_by_email || session?.user?.email || '-',
         'Plate Number': v ? v.plateNumber : String(item.vehicle_id || ''),
         'Make & Model': v ? v.makeModel : '',
+        'Allocated Operation': v?.allocatedOperation || '',
         'Hire Details': item.hire_details || '',
         Liters: Number(item.liters || 0).toFixed(2),
         Cost: Number(item.cost || 0).toFixed(2),
@@ -1059,9 +1132,30 @@ export default function App() {
       };
     });
 
+  const getFilteredFuelFileSuffix = () => {
+    const parts = [];
+    if (fuelVehicleFilter !== 'All') {
+      const v = vehicleById.get(String(fuelVehicleFilter));
+      if (v?.plateNumber) {
+        parts.push(v.plateNumber.replace(/[^a-z0-9]+/gi, '-'));
+      }
+    }
+    if (fuelOperationFilter !== 'All') {
+      parts.push(
+        fuelOperationFilter === '__UNASSIGNED__'
+          ? 'unassigned-op'
+          : fuelOperationFilter.replace(/[^a-z0-9]+/gi, '-').toLowerCase()
+      );
+    }
+    if (fuelDateFrom || fuelDateTo) {
+      parts.push(`${fuelDateFrom || 'start'}_to_${fuelDateTo || 'end'}`);
+    }
+    return parts.length > 0 ? `-${parts.join('_')}` : '';
+  };
+
   const handleDownloadFuelCSV = () => {
-    if (fuelLogs.length === 0) return;
-    const rows = buildFuelExportRows();
+    if (filteredFuelLogs.length === 0) return;
+    const rows = buildFuelExportRows(filteredFuelLogs);
     const csvLines = [
       FUEL_EXPORT_HEADERS.map(escapeCsvCell).join(','),
       ...rows.map((row) =>
@@ -1072,12 +1166,13 @@ export default function App() {
       type: 'text/csv;charset=utf-8;',
     });
     const dateStamp = getTodayDateStr();
-    triggerFileDownload(blob, `fuel-logs-${dateStamp}.csv`);
+    const suffix = getFilteredFuelFileSuffix();
+    triggerFileDownload(blob, `fuel-logs${suffix}-${dateStamp}.csv`);
   };
 
   const handleDownloadFuelExcel = () => {
-    if (fuelLogs.length === 0) return;
-    const rows = buildFuelExportRows();
+    if (filteredFuelLogs.length === 0) return;
+    const rows = buildFuelExportRows(filteredFuelLogs);
 
     const headerHtml = FUEL_EXPORT_HEADERS.map(
       (h) =>
@@ -1118,7 +1213,8 @@ export default function App() {
       type: 'application/vnd.ms-excel;charset=utf-8;',
     });
     const dateStamp = getTodayDateStr();
-    triggerFileDownload(blob, `fuel-logs-${dateStamp}.xls`);
+    const suffix = getFilteredFuelFileSuffix();
+    triggerFileDownload(blob, `fuel-logs${suffix}-${dateStamp}.xls`);
   };
 
   const handleDownloadTemplate = () => {
@@ -1129,6 +1225,7 @@ export default function App() {
       'Year',
       'Chassis Number',
       'Engine Number',
+      'Allocated Operation',
       'Insurance Expiry Date',
       'Revenue License Expiry Date',
       'Driver / Owner',
@@ -1141,6 +1238,7 @@ export default function App() {
       '2022',
       'NKR85-7012345',
       '4JJ1-892341',
+      'Colombo - Galle Line',
       '2027-06-30',
       '2027-03-15',
       'Kasun Perera',
@@ -1353,59 +1451,6 @@ export default function App() {
           </div>
 
           <div style={styles.headerActions}>
-            {canManageVehicles && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".csv,.xls,.txt,text/csv"
-                  onChange={handleImportFile}
-                  style={{ display: 'none' }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  style={styles.importBtn}
-                >
-                  Import CSV / XLS
-                </button>
-                <label style={styles.checkboxLabel}>
-                  <input
-                    type="checkbox"
-                    checked={overwriteDuplicates}
-                    onChange={(e) => setOverwriteDuplicates(e.target.checked)}
-                  />
-                  Overwrite duplicate plates
-                </label>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={handleDownloadTemplate}
-              style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
-            >
-              <DownloadIcon />
-              <span>Download Template</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadCSV}
-              style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
-              disabled={filteredVehicles.length === 0}
-            >
-              <DownloadIcon />
-              <span>Download CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadExcel}
-              style={{ ...styles.excelBtn, ...styles.iconBtn }}
-              disabled={filteredVehicles.length === 0}
-            >
-              <DownloadIcon />
-              <span>Download Excel (.xls)</span>
-            </button>
             <button
               type="button"
               onClick={handleSignOut}
@@ -1556,6 +1601,17 @@ export default function App() {
                   </div>
 
                   <div style={styles.field}>
+                    <label style={styles.label}>Allocated Operation</label>
+                    <input
+                      style={styles.input}
+                      name="allocatedOperation"
+                      placeholder="e.g., Colombo - Kandy Distribution"
+                      value={form.allocatedOperation}
+                      onChange={handleChange}
+                    />
+                  </div>
+
+                  <div style={styles.field}>
                     <label style={styles.label}>Insurance Expiry Date</label>
                     <input
                       style={styles.input}
@@ -1626,6 +1682,55 @@ export default function App() {
                       Cancel
                     </button>
                   )}
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv,.xls,.txt,text/csv"
+                    onChange={handleImportFile}
+                    style={{ display: 'none' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    style={styles.importBtn}
+                  >
+                    Import CSV / XLS
+                  </button>
+                  <label style={styles.checkboxLabel}>
+                    <input
+                      type="checkbox"
+                      checked={overwriteDuplicates}
+                      onChange={(e) => setOverwriteDuplicates(e.target.checked)}
+                    />
+                    Overwrite duplicate plates
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleDownloadTemplate}
+                    style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
+                  >
+                    <DownloadIcon />
+                    <span>Download Template</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadCSV}
+                    style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
+                    disabled={filteredVehicles.length === 0}
+                  >
+                    <DownloadIcon />
+                    <span>Download CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadExcel}
+                    style={{ ...styles.excelBtn, ...styles.iconBtn }}
+                    disabled={filteredVehicles.length === 0}
+                  >
+                    <DownloadIcon />
+                    <span>Download Excel (.xls)</span>
+                  </button>
                 </div>
               </form>
             )}
@@ -1635,7 +1740,7 @@ export default function App() {
                 <label style={styles.label}>Search</label>
                 <input
                   style={styles.input}
-                  placeholder="Search plate, make/model, driver, type, chassis, engine..."
+                  placeholder="Search plate, make/model, operation, driver, chassis..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -1686,6 +1791,7 @@ export default function App() {
                         <th style={styles.th}>Type</th>
                         <th style={styles.th}>Make &amp; Model</th>
                         <th style={styles.th}>Year</th>
+                        <th style={styles.th}>Allocated Operation</th>
                         <th style={styles.th}>Chassis / Engine</th>
                         <th style={styles.th}>Insurance Expiry</th>
                         <th style={styles.th}>Revenue Lic. Expiry</th>
@@ -1709,6 +1815,9 @@ export default function App() {
                             <td style={styles.td}>{v.vehicleType}</td>
                             <td style={styles.td}>{v.makeModel}</td>
                             <td style={styles.td}>{v.year || '-'}</td>
+                            <td style={styles.td}>
+                              {v.allocatedOperation || '-'}
+                            </td>
                             <td style={styles.td}>
                               <div>C: {v.chassisNumber || '-'}</div>
                               <div style={styles.subMeta}>
@@ -1932,6 +2041,61 @@ export default function App() {
               </form>
             )}
 
+            <div style={styles.filterBar}>
+              <div style={styles.field}>
+                <label style={styles.label}>Vehicle Number</label>
+                <select
+                  style={styles.input}
+                  value={fuelVehicleFilter}
+                  onChange={(e) => setFuelVehicleFilter(e.target.value)}
+                >
+                  <option value="All">All Vehicles</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={String(v.id)}>
+                      {v.plateNumber} ({v.makeModel})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>From Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  value={fuelDateFrom}
+                  onChange={(e) => setFuelDateFrom(e.target.value)}
+                />
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>To Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  value={fuelDateTo}
+                  onChange={(e) => setFuelDateTo(e.target.value)}
+                />
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>Operation</label>
+                <select
+                  style={styles.input}
+                  value={fuelOperationFilter}
+                  onChange={(e) => setFuelOperationFilter(e.target.value)}
+                >
+                  <option value="All">All Operations</option>
+                  {operationOptions.map((op) => (
+                    <option key={op} value={op}>
+                      {op}
+                    </option>
+                  ))}
+                  <option value="__UNASSIGNED__">Unassigned Operation</option>
+                </select>
+              </div>
+            </div>
+
             <div style={styles.card}>
               <div
                 style={{
@@ -1944,15 +2108,40 @@ export default function App() {
                 }}
               >
                 <h2 style={{ ...styles.sectionTitle, margin: 0 }}>
-                  Fuel Logs ({totalFuelLiters.toFixed(2)} L | Total Cost:{' '}
+                  Fuel Logs ({filteredFuelLogs.length} entries |{' '}
+                  {totalFuelLiters.toFixed(2)} L | Total Cost:{' '}
                   {totalFuelCost.toFixed(2)})
                 </h2>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    alignItems: 'center',
+                  }}
+                >
+                  {(fuelVehicleFilter !== 'All' ||
+                    fuelDateFrom ||
+                    fuelDateTo ||
+                    fuelOperationFilter !== 'All') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFuelVehicleFilter('All');
+                        setFuelDateFrom('');
+                        setFuelDateTo('');
+                        setFuelOperationFilter('All');
+                      }}
+                      style={styles.secondaryBtn}
+                    >
+                      Clear Filters
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleDownloadFuelCSV}
                     style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
-                    disabled={fuelLogs.length === 0}
+                    disabled={filteredFuelLogs.length === 0}
                   >
                     <DownloadIcon />
                     <span>Download Fuel CSV</span>
@@ -1961,7 +2150,7 @@ export default function App() {
                     type="button"
                     onClick={handleDownloadFuelExcel}
                     style={{ ...styles.excelBtn, ...styles.iconBtn }}
-                    disabled={fuelLogs.length === 0}
+                    disabled={filteredFuelLogs.length === 0}
                   >
                     <DownloadIcon />
                     <span>Download Fuel Excel (.xls)</span>
@@ -1969,8 +2158,10 @@ export default function App() {
                 </div>
               </div>
 
-              {fuelLogs.length === 0 ? (
-                <p style={styles.emptyText}>No fuel logs recorded yet.</p>
+              {filteredFuelLogs.length === 0 ? (
+                <p style={styles.emptyText}>
+                  No fuel logs match the selected filters.
+                </p>
               ) : (
                 <div style={styles.tableWrap}>
                   <table style={styles.table}>
@@ -1980,6 +2171,7 @@ export default function App() {
                         <th style={styles.th}>Recorded At</th>
                         <th style={styles.th}>Submitted By</th>
                         <th style={styles.th}>Vehicle</th>
+                        <th style={styles.th}>Operation</th>
                         <th style={styles.th}>Hire Details</th>
                         <th style={styles.th}>Liters</th>
                         <th style={styles.th}>Cost</th>
@@ -1989,7 +2181,7 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {fuelLogs.map((item) => {
+                      {filteredFuelLogs.map((item) => {
                         const v = vehicleById.get(String(item.vehicle_id));
                         const recordedStamp = item.logged_at || item.created_at;
                         return (
@@ -2009,6 +2201,9 @@ export default function App() {
                               {v
                                 ? `${v.plateNumber} (${v.makeModel})`
                                 : item.vehicle_id}
+                            </td>
+                            <td style={styles.td}>
+                              {v?.allocatedOperation || '-'}
                             </td>
                             <td style={styles.td}>
                               {item.hire_details || '-'}
@@ -2113,17 +2308,16 @@ export default function App() {
                   </div>
 
                   <div style={styles.field}>
-                    <label style={styles.label}>Submitted By</label>
+                    <label style={styles.label}>Submitted By (Auto)</label>
                     <input
-                      style={styles.input}
-                      placeholder={session.user.email}
-                      value={odoForm.submittedByName}
-                      onChange={(e) =>
-                        setOdoForm((prev) => ({
-                          ...prev,
-                          submittedByName: e.target.value,
-                        }))
-                      }
+                      style={{
+                        ...styles.input,
+                        backgroundColor: '#f8fafc',
+                        color: '#475569',
+                      }}
+                      type="text"
+                      value={session.user.email || ''}
+                      readOnly
                     />
                   </div>
 
@@ -2392,6 +2586,8 @@ const styles = {
   formActions: {
     marginTop: '16px',
     display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: '10px',
   },
   primaryBtn: {
