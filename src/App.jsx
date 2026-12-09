@@ -991,6 +991,17 @@ export default function App() {
 
   const handleSaveOdometerReading = async (e) => {
     e.preventDefault();
+    const submitterEmail = session?.user?.email || '';
+      const payload = {
+        vehicle_id: vid,
+        plate_number: plateStr,
+        reading_date: dateStr,
+        reading_month: dateStr.slice(0, 7),
+        odometer_km: kmNum,
+        submitted_by_name: submitterEmail,
+        submitted_by_role: userRole || 'unknown',
+        notes: odoForm.notes.trim() || null,
+      };
     if (!canSubmitOdometer) return;
 
     const vid = String(odoForm.vehicleId || '').trim();
