@@ -440,6 +440,13 @@ const emptyOdometerForm = {
   notes: '',
 };
 
+const emptyOdometerEditForm = {
+  vehicleId: '',
+  readingDate: '',
+  odometerKm: '',
+  notes: '',
+};
+
 function getRoleBadgeInfo(role, loading) {
   if (loading) {
     return {
@@ -457,7 +464,7 @@ function getRoleBadgeInfo(role, loading) {
       };
     case 'manager':
       return {
-        label: 'MANAGER (Add & Edit — No Delete)',
+        label: 'MANAGER (View All — No Delete)',
         bg: '#dcfce7',
         color: '#166534',
       };
@@ -469,7 +476,7 @@ function getRoleBadgeInfo(role, loading) {
       };
     case 'driver':
       return {
-        label: 'DRIVER (Odometer & View)',
+        label: 'DRIVER (Own Odometer Records)',
         bg: '#fef3c7',
         color: '#92400e',
       };
@@ -522,6 +529,9 @@ export default function App() {
 
   const [odoForm, setOdoForm] = useState(emptyOdometerForm);
   const [odoSubmitting, setOdoSubmitting] = useState(false);
+  const [editingOdoId, setEditingOdoId] = useState(null);
+  const [odoEditForm, setOdoEditForm] = useState(emptyOdometerEditForm);
+  const [odoUpdating, setOdoUpdating] = useState(false);
   const [odoVehicleFilter, setOdoVehicleFilter] = useState('All');
   const [odoDateFrom, setOdoDateFrom] = useState('');
   const [odoDateTo, setOdoDateTo] = useState('');
@@ -535,6 +545,7 @@ export default function App() {
   const fileInputRef = useRef(null);
 
   const isAdmin = userRole === 'admin';
+  const isDriver = userRole === 'driver';
   const canManageVehicles = userRole === 'admin' || userRole === 'manager';
   const canManageFuel =
     userRole === 'admin' || userRole === 'manager' || userRole === 'supervisor';
@@ -544,6 +555,7 @@ export default function App() {
     userRole === 'manager' ||
     userRole === 'supervisor' ||
     userRole === 'driver';
+  const canEditOdometer = isAdmin;
   const canDeleteAny = isAdmin;
 
   const loadAllData = useCallback(async (activeSession) => {
@@ -704,6 +716,7 @@ export default function App() {
     setOdoDateTo('');
     setEditingId(null);
     setEditingFuelId(null);
+    setEditingOdoId(null);
     setForm(emptyForm);
     setImportBanner(null);
     setActiveTab('vehicles');
@@ -1063,6 +1076,93 @@ export default function App() {
     }
   };
 
+  const handleStartEditOdometerReading = (item) => {
+    if (!canEditOdometer) return;
+    const rawDate = item.reading_date
+      ? String(item.reading_date).slice(0, 10)
+      : item.reading_month
+        ? `${item.reading_month}-01`
+        : getTodayDateStr();
+
+    setEditingOdoId(item.id);
+    setOdoEditForm({
+      vehicleId: String(item.vehicle_id || ''),
+      readingDate: rawDate,
+      odometerKm: item.odometer_km ?? '',
+      notes: item.notes || '',
+    });
+  };
+
+  const handleCancelEditOdometerReading = () => {
+    setEditingOdoId(null);
+    setOdoEditForm(emptyOdometerEditForm);
+  };
+
+  const handleUpdateOdometerReading = async (e) => {
+    e.preventDefault();
+    if (!canEditOdometer || !editingOdoId) return;
+
+    const vid = String(odoEditForm.vehicleId || '').trim();
+    const kmNum = Number(
+      String(odoEditForm.odometerKm ?? '').replace(',', '.').trim()
+    );
+    const dateStr = String(odoEditForm.readingDate || '').trim();
+
+    if (!vid || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      alert('Please choose a vehicle and valid date (YYYY-MM-DD).');
+      return;
+    }
+    if (Number.isNaN(kmNum) || kmNum < 0) {
+      alert('Please enter a valid odometer reading in km.');
+      return;
+    }
+
+    const selectedVehicle = vehicles.find((v) => String(v.id) === vid);
+    const plateStr = String(selectedVehicle?.plateNumber || '')
+      .trim()
+      .toUpperCase();
+
+    if (!plateStr) {
+      alert('Could not determine the vehicle plate number.');
+      return;
+    }
+
+    setOdoUpdating(true);
+    try {
+      const payload = {
+        vehicle_id: vid,
+        plate_number: plateStr,
+        reading_date: dateStr,
+        reading_month: dateStr.slice(0, 7),
+        odometer_km: kmNum,
+        notes: odoEditForm.notes.trim() || null,
+      };
+
+      const { data, error } = await supabase
+        .from('monthly_odometer_readings')
+        .update(payload)
+        .eq('id', editingOdoId)
+        .select()
+        .single();
+
+      if (error) {
+        alert(`Could not update odometer reading: ${error.message}`);
+        return;
+      }
+
+      setOdometerReadings((prev) =>
+        prev.map((row) =>
+          row.id === editingOdoId
+            ? { ...row, ...data, plate_number: data.plate_number || plateStr }
+            : row
+        )
+      );
+      handleCancelEditOdometerReading();
+    } finally {
+      setOdoUpdating(false);
+    }
+  };
+
   const handleDeleteOdometerReading = async (id) => {
     if (!canDeleteAny) return;
     const { error } = await supabase
@@ -1072,6 +1172,9 @@ export default function App() {
     if (error) {
       alert(`Could not delete odometer reading: ${error.message}`);
       return;
+    }
+    if (editingOdoId === id) {
+      handleCancelEditOdometerReading();
     }
     setOdometerReadings((prev) => prev.filter((item) => item.id !== id));
   };
@@ -1146,7 +1249,20 @@ export default function App() {
     return true;
   });
 
-  const filteredOdometerReadings = odometerReadings.filter((r) => {
+  const currentUserEmailLower = String(session?.user?.email || '')
+    .trim()
+    .toLowerCase();
+
+  const roleScopedOdometerReadings = isDriver
+    ? odometerReadings.filter(
+        (r) =>
+          String(r.submitted_by_name || '')
+            .trim()
+            .toLowerCase() === currentUserEmailLower
+      )
+    : odometerReadings;
+
+  const filteredOdometerReadings = roleScopedOdometerReadings.filter((r) => {
     const itemDate = String(
       r.reading_date || (r.reading_month ? `${r.reading_month}-01` : '')
     ).slice(0, 10);
@@ -1731,7 +1847,7 @@ export default function App() {
               ...(activeTab === 'odometer' ? styles.tabBtnActive : {}),
             }}
           >
-            Monthly Odometer ({odometerReadings.length})
+            Monthly Odometer ({roleScopedOdometerReadings.length})
           </button>
         </nav>
 
@@ -2805,6 +2921,7 @@ export default function App() {
               >
                 <h2 style={{ ...styles.sectionTitle, margin: 0 }}>
                   Monthly Odometer Readings ({filteredOdometerReadings.length})
+                  {isDriver ? ' — Your Submitted Records Only' : ''}
                 </h2>
                 <div
                   style={{
@@ -2864,12 +2981,108 @@ export default function App() {
                         <th style={styles.th}>Odometer (km)</th>
                         <th style={styles.th}>Submitted By</th>
                         <th style={styles.th}>Notes</th>
-                        {canDeleteAny && <th style={styles.th}>Actions</th>}
+                        {(canEditOdometer || canDeleteAny) && (
+                          <th style={styles.th}>Actions</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
                       {filteredOdometerReadings.map((r) => {
                         const v = vehicleById.get(String(r.vehicle_id));
+                        const isEditingOdoRow =
+                          canEditOdometer && editingOdoId === r.id;
+
+                        if (isEditingOdoRow) {
+                          return (
+                            <tr
+                              key={r.id}
+                              style={{ backgroundColor: '#f8fafc' }}
+                            >
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  type="date"
+                                  value={odoEditForm.readingDate}
+                                  onChange={(e) =>
+                                    setOdoEditForm((prev) => ({
+                                      ...prev,
+                                      readingDate: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <select
+                                  style={styles.input}
+                                  value={odoEditForm.vehicleId}
+                                  onChange={(e) =>
+                                    setOdoEditForm((prev) => ({
+                                      ...prev,
+                                      vehicleId: e.target.value,
+                                    }))
+                                  }
+                                >
+                                  {vehicles.map((veh) => (
+                                    <option key={veh.id} value={String(veh.id)}>
+                                      {veh.plateNumber} ({veh.makeModel})
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={{ ...styles.input, width: '120px' }}
+                                  type="number"
+                                  step="0.1"
+                                  min="0"
+                                  value={odoEditForm.odometerKm}
+                                  onChange={(e) =>
+                                    setOdoEditForm((prev) => ({
+                                      ...prev,
+                                      odometerKm: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                {r.submitted_by_name || '-'}
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  value={odoEditForm.notes}
+                                  onChange={(e) =>
+                                    setOdoEditForm((prev) => ({
+                                      ...prev,
+                                      notes: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Notes"
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <div style={styles.rowActions}>
+                                  <button
+                                    type="button"
+                                    onClick={handleUpdateOdometerReading}
+                                    style={styles.primaryBtn}
+                                    disabled={odoUpdating}
+                                  >
+                                    {odoUpdating ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditOdometerReading}
+                                    style={styles.secondaryBtn}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
                         return (
                           <tr key={r.id}>
                             <td style={styles.td}>
@@ -2891,17 +3104,32 @@ export default function App() {
                               {r.submitted_by_name || '-'}
                             </td>
                             <td style={styles.td}>{r.notes || '-'}</td>
-                            {canDeleteAny && (
+                            {(canEditOdometer || canDeleteAny) && (
                               <td style={styles.td}>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleDeleteOdometerReading(r.id)
-                                  }
-                                  style={styles.deleteBtn}
-                                >
-                                  Delete
-                                </button>
+                                <div style={styles.rowActions}>
+                                  {canEditOdometer && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartEditOdometerReading(r)
+                                      }
+                                      style={styles.editBtn}
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                  {canDeleteAny && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleDeleteOdometerReading(r.id)
+                                      }
+                                      style={styles.deleteBtn}
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             )}
                           </tr>
