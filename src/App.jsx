@@ -1,6 +1,15 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from './supabaseClient';
 
+const REPAIR_PART_OPTIONS = [
+  'Gear oil',
+  'Engine oil',
+  'Other lubricants',
+  'Tire',
+  'Spare parts',
+  'Mechanician charges',
+];
+
 const EXPORT_HEADERS = [
   'Plate Number',
   'Vehicle Type',
@@ -52,6 +61,7 @@ const MAINTENANCE_EXPORT_HEADERS = [
   'Driver',
   'Place',
   'Repair / Parts',
+  'Repair Description',
   'Qty',
   'Unit Cost',
   'Total Cost',
@@ -466,7 +476,8 @@ const emptyMaintenanceForm = {
   driverName: '',
   maintenanceDate: getTodayDateStr(),
   place: '',
-  repairParts: '',
+  repairParts: REPAIR_PART_OPTIONS[0],
+  repairDescription: '',
   qty: '1',
   cost: '',
 };
@@ -476,7 +487,8 @@ const emptyMaintenanceEditForm = {
   driverName: '',
   maintenanceDate: '',
   place: '',
-  repairParts: '',
+  repairParts: REPAIR_PART_OPTIONS[0],
+  repairDescription: '',
   qty: '1',
   cost: '',
 };
@@ -498,7 +510,7 @@ function getRoleBadgeInfo(role, loading) {
       };
     case 'manager':
       return {
-        label: 'MANAGER (View All & Edit — No Delete)',
+        label: 'MANAGER (View All — No Delete)',
         bg: '#dcfce7',
         color: '#166534',
       };
@@ -589,7 +601,6 @@ export default function App() {
   const fileInputRef = useRef(null);
 
   const isAdmin = userRole === 'admin';
-  const isManager = userRole === 'manager';
   const isDriver = userRole === 'driver';
   const canManageVehicles = userRole === 'admin' || userRole === 'manager';
   const canManageFuel =
@@ -609,7 +620,7 @@ export default function App() {
     userRole === 'manager' ||
     userRole === 'supervisor' ||
     userRole === 'driver';
-  const canEditMaintenance = isAdmin || isManager;
+  const canEditMaintenance = isAdmin;
   const canDeleteAny = isAdmin;
 
   const loadAllData = useCallback(async (activeSession) => {
@@ -1275,6 +1286,7 @@ export default function App() {
 
     const vid = String(maintForm.vehicleId || '').trim();
     const repairStr = String(maintForm.repairParts || '').trim();
+    const descStr = String(maintForm.repairDescription || '').trim();
     const qtyNum = Number(String(maintForm.qty ?? '1').replace(',', '.').trim());
     const costNum = Number(String(maintForm.cost ?? '0').replace(',', '.').trim());
     const dateStr = String(maintForm.maintenanceDate || '').trim();
@@ -1284,7 +1296,7 @@ export default function App() {
       return;
     }
     if (!repairStr) {
-      alert('Please enter Repair / Parts details.');
+      alert('Please select Repair / Parts.');
       return;
     }
     if (Number.isNaN(qtyNum) || qtyNum <= 0) {
@@ -1323,6 +1335,7 @@ export default function App() {
         logged_by: session?.user?.id || null,
         place: maintForm.place.trim() || null,
         repair_parts: repairStr,
+        repair_description: descStr || null,
         qty: qtyNum,
         cost: costNum,
       };
@@ -1345,6 +1358,7 @@ export default function App() {
         submitted_at: data.submitted_at || data.created_at || nowIso,
         submitted_by_email: data.submitted_by_email || submitterEmail,
         submitted_by_role: data.submitted_by_role || roleLabel,
+        repair_description: data.repair_description ?? (descStr || null),
       };
 
       setMaintenanceLogs((prev) => [enrichedRow, ...prev]);
@@ -1360,6 +1374,7 @@ export default function App() {
 
   const handleStartEditMaintenanceLog = (item) => {
     if (!canEditMaintenance) return;
+    const existingRepair = item.repair_parts || REPAIR_PART_OPTIONS[0];
     setEditingMaintId(item.id);
     setMaintEditForm({
       vehicleId: String(item.vehicle_id || ''),
@@ -1368,7 +1383,8 @@ export default function App() {
         item.maintenance_date || getTodayDateStr()
       ).slice(0, 10),
       place: item.place || '',
-      repairParts: item.repair_parts || '',
+      repairParts: existingRepair,
+      repairDescription: item.repair_description || '',
       qty: item.qty ?? '1',
       cost: item.cost ?? '0',
     });
@@ -1385,6 +1401,7 @@ export default function App() {
 
     const vid = String(maintEditForm.vehicleId || '').trim();
     const repairStr = String(maintEditForm.repairParts || '').trim();
+    const descStr = String(maintEditForm.repairDescription || '').trim();
     const qtyNum = Number(
       String(maintEditForm.qty ?? '1').replace(',', '.').trim()
     );
@@ -1398,7 +1415,7 @@ export default function App() {
       return;
     }
     if (!repairStr || Number.isNaN(qtyNum) || qtyNum <= 0) {
-      alert('Please enter Repair / Parts and a valid quantity.');
+      alert('Please select Repair / Parts and a valid quantity.');
       return;
     }
 
@@ -1416,6 +1433,7 @@ export default function App() {
         maintenance_date: dateStr,
         place: maintEditForm.place.trim() || null,
         repair_parts: repairStr,
+        repair_description: descStr || null,
         qty: qtyNum,
         cost: Number.isNaN(costNum) ? 0 : costNum,
       };
@@ -1435,7 +1453,12 @@ export default function App() {
       setMaintenanceLogs((prev) =>
         prev.map((row) =>
           row.id === editingMaintId
-            ? { ...row, ...data, plate_number: data.plate_number || plateStr }
+            ? {
+                ...row,
+                ...data,
+                plate_number: data.plate_number || plateStr,
+                repair_description: data.repair_description ?? (descStr || null),
+              }
             : row
         )
       );
@@ -1598,8 +1621,7 @@ export default function App() {
   });
 
   const totalMaintenanceCost = filteredMaintenanceLogs.reduce(
-    (sum, item) =>
-      sum + Number(item.qty || 1) * Number(item.cost || 0),
+    (sum, item) => sum + Number(item.qty || 1) * Number(item.cost || 0),
     0
   );
 
@@ -1910,6 +1932,7 @@ export default function App() {
         Driver: item.driver_name || v?.driverName || '-',
         Place: item.place || '-',
         'Repair / Parts': item.repair_parts || '',
+        'Repair Description': item.repair_description || '',
         Qty: qtyVal,
         'Unit Cost': unitCostVal.toFixed(2),
         'Total Cost': (qtyVal * unitCostVal).toFixed(2),
@@ -3656,9 +3679,8 @@ export default function App() {
 
                   <div style={styles.field}>
                     <label style={styles.label}>Repair / Parts *</label>
-                    <input
+                    <select
                       style={styles.input}
-                      placeholder="e.g., Brake pads & engine oil filter"
                       value={maintForm.repairParts}
                       onChange={(e) =>
                         setMaintForm((prev) => ({
@@ -3667,7 +3689,13 @@ export default function App() {
                         }))
                       }
                       required
-                    />
+                    >
+                      {REPAIR_PART_OPTIONS.map((option) => (
+                        <option key={option} value={option}>
+                          {option}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div style={styles.field}>
@@ -3707,6 +3735,22 @@ export default function App() {
                       required
                     />
                   </div>
+                </div>
+
+                <div style={{ ...styles.field, marginTop: '14px' }}>
+                  <label style={styles.label}>Repair Description</label>
+                  <textarea
+                    style={styles.textarea}
+                    rows={3}
+                    placeholder="Enter specific repair details, part numbers, or work notes..."
+                    value={maintForm.repairDescription}
+                    onChange={(e) =>
+                      setMaintForm((prev) => ({
+                        ...prev,
+                        repairDescription: e.target.value,
+                      }))
+                    }
+                  />
                 </div>
 
                 <div style={styles.formActions}>
@@ -3835,6 +3879,7 @@ export default function App() {
                         <th style={styles.th}>Submitted Account</th>
                         <th style={styles.th}>Place</th>
                         <th style={styles.th}>Repair / Parts</th>
+                        <th style={styles.th}>Repair Description</th>
                         <th style={styles.th}>Qty</th>
                         <th style={styles.th}>Cost</th>
                         {(canEditMaintenance || canDeleteAny) && (
@@ -3922,7 +3967,7 @@ export default function App() {
                                 />
                               </td>
                               <td style={styles.td}>
-                                <input
+                                <select
                                   style={styles.input}
                                   value={maintEditForm.repairParts}
                                   onChange={(e) =>
@@ -3931,7 +3976,26 @@ export default function App() {
                                       repairParts: e.target.value,
                                     }))
                                   }
-                                  placeholder="Repair / Parts"
+                                >
+                                  {REPAIR_PART_OPTIONS.map((option) => (
+                                    <option key={option} value={option}>
+                                      {option}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={styles.td}>
+                                <textarea
+                                  style={{ ...styles.textarea, minWidth: '180px' }}
+                                  rows={2}
+                                  value={maintEditForm.repairDescription}
+                                  onChange={(e) =>
+                                    setMaintEditForm((prev) => ({
+                                      ...prev,
+                                      repairDescription: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Repair description"
                                 />
                               </td>
                               <td style={styles.td}>
@@ -4012,6 +4076,9 @@ export default function App() {
                             </td>
                             <td style={styles.td}>{item.place || '-'}</td>
                             <td style={styles.td}>{item.repair_parts}</td>
+                            <td style={styles.td}>
+                              {item.repair_description || '-'}
+                            </td>
                             <td style={styles.td}>{Number(item.qty || 1)}</td>
                             <td style={styles.td}>
                               {Number(item.cost || 0).toFixed(2)}
@@ -4219,6 +4286,16 @@ const styles = {
     fontSize: '14px',
     backgroundColor: '#ffffff',
     color: '#0f172a',
+  },
+  textarea: {
+    padding: '9px 12px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    fontSize: '14px',
+    backgroundColor: '#ffffff',
+    color: '#0f172a',
+    fontFamily: 'inherit',
+    resize: 'vertical',
   },
   formActions: {
     marginTop: '16px',
