@@ -32,6 +32,17 @@ const FUEL_EXPORT_HEADERS = [
   'Station / Notes',
 ];
 
+const ODOMETER_EXPORT_HEADERS = [
+  'Reading Date',
+  'Month',
+  'Plate Number',
+  'Make & Model',
+  'Allocated Operation',
+  'Odometer (km)',
+  'Submitted By',
+  'Notes',
+];
+
 function DownloadIcon({ size = 15 }) {
   return (
     <svg
@@ -411,6 +422,16 @@ const emptyFuelForm = {
   stationOrNotes: '',
 };
 
+const emptyFuelEditForm = {
+  vehicleId: '',
+  fuelDate: '',
+  hireDetails: '',
+  liters: '',
+  cost: '',
+  odometerKm: '',
+  stationOrNotes: '',
+};
+
 const emptyOdometerForm = {
   vehicleId: '',
   readingDate: getTodayDateStr(),
@@ -490,6 +511,9 @@ export default function App() {
 
   const [fuelForm, setFuelForm] = useState(emptyFuelForm);
   const [fuelSubmitting, setFuelSubmitting] = useState(false);
+  const [editingFuelId, setEditingFuelId] = useState(null);
+  const [fuelEditForm, setFuelEditForm] = useState(emptyFuelEditForm);
+  const [fuelUpdating, setFuelUpdating] = useState(false);
 
   const [fuelVehicleFilter, setFuelVehicleFilter] = useState('All');
   const [fuelDateFrom, setFuelDateFrom] = useState('');
@@ -498,6 +522,9 @@ export default function App() {
 
   const [odoForm, setOdoForm] = useState(emptyOdometerForm);
   const [odoSubmitting, setOdoSubmitting] = useState(false);
+  const [odoVehicleFilter, setOdoVehicleFilter] = useState('All');
+  const [odoDateFrom, setOdoDateFrom] = useState('');
+  const [odoDateTo, setOdoDateTo] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
@@ -511,6 +538,7 @@ export default function App() {
   const canManageVehicles = userRole === 'admin' || userRole === 'manager';
   const canManageFuel =
     userRole === 'admin' || userRole === 'manager' || userRole === 'supervisor';
+  const canEditFuel = isAdmin;
   const canSubmitOdometer =
     userRole === 'admin' ||
     userRole === 'manager' ||
@@ -671,7 +699,11 @@ export default function App() {
     setFuelDateFrom('');
     setFuelDateTo('');
     setFuelOperationFilter('All');
+    setOdoVehicleFilter('All');
+    setOdoDateFrom('');
+    setOdoDateTo('');
     setEditingId(null);
+    setEditingFuelId(null);
     setForm(emptyForm);
     setImportBanner(null);
     setActiveTab('vehicles');
@@ -874,12 +906,85 @@ export default function App() {
     }
   };
 
+  const handleStartEditFuelLog = (item) => {
+    if (!canEditFuel) return;
+    setEditingFuelId(item.id);
+    setFuelEditForm({
+      vehicleId: String(item.vehicle_id || ''),
+      fuelDate: String(item.fuel_date || getTodayDateStr()).slice(0, 10),
+      hireDetails: item.hire_details || '',
+      liters: item.liters ?? '',
+      cost: item.cost ?? '',
+      odometerKm: item.odometer_km ?? '',
+      stationOrNotes: item.station_or_notes || '',
+    });
+  };
+
+  const handleCancelEditFuelLog = () => {
+    setEditingFuelId(null);
+    setFuelEditForm(emptyFuelEditForm);
+  };
+
+  const handleUpdateFuelLog = async (e) => {
+    e.preventDefault();
+    if (!canEditFuel || !editingFuelId) return;
+
+    const vid = String(fuelEditForm.vehicleId || '').trim();
+    const litersNum = Number(
+      String(fuelEditForm.liters ?? '').replace(',', '.').trim()
+    );
+    const costNum = Number(
+      String(fuelEditForm.cost ?? '').replace(',', '.').trim()
+    );
+
+    if (!vid || Number.isNaN(litersNum) || litersNum <= 0) {
+      alert('Please select a vehicle and enter valid fuel liters.');
+      return;
+    }
+
+    setFuelUpdating(true);
+    try {
+      const payload = {
+        vehicle_id: vid,
+        fuel_date: fuelEditForm.fuelDate || getTodayDateStr(),
+        hire_details: fuelEditForm.hireDetails.trim() || null,
+        liters: litersNum,
+        cost: Number.isNaN(costNum) ? 0 : costNum,
+        odometer_km:
+          fuelEditForm.odometerKm !== '' ? Number(fuelEditForm.odometerKm) : null,
+        station_or_notes: fuelEditForm.stationOrNotes.trim() || null,
+      };
+
+      const { data, error } = await supabase
+        .from('fuel_logs')
+        .update(payload)
+        .eq('id', editingFuelId)
+        .select()
+        .single();
+
+      if (error) {
+        alert(`Could not update fuel log: ${error.message}`);
+        return;
+      }
+
+      setFuelLogs((prev) =>
+        prev.map((row) => (row.id === editingFuelId ? { ...row, ...data } : row))
+      );
+      handleCancelEditFuelLog();
+    } finally {
+      setFuelUpdating(false);
+    }
+  };
+
   const handleDeleteFuelLog = async (id) => {
     if (!canDeleteAny) return;
     const { error } = await supabase.from('fuel_logs').delete().eq('id', id);
     if (error) {
       alert(`Could not delete fuel log: ${error.message}`);
       return;
+    }
+    if (editingFuelId === id) {
+      handleCancelEditFuelLog();
     }
     setFuelLogs((prev) => prev.filter((item) => item.id !== id));
   };
@@ -912,7 +1017,6 @@ export default function App() {
         reading_month: dateStr.slice(0, 7),
         odometer_km: kmNum,
         submitted_by_name: submitterEmail,
-        submitted_by: session?.user?.id || null,
         notes: odoForm.notes.trim() || null,
       };
 
@@ -1022,6 +1126,29 @@ export default function App() {
       } else if (itemOperation !== fuelOperationFilter) {
         return false;
       }
+    }
+
+    return true;
+  });
+
+  const filteredOdometerReadings = odometerReadings.filter((r) => {
+    const itemDate = String(
+      r.reading_date || (r.reading_month ? `${r.reading_month}-01` : '')
+    ).slice(0, 10);
+
+    if (
+      odoVehicleFilter !== 'All' &&
+      String(r.vehicle_id || '') !== odoVehicleFilter
+    ) {
+      return false;
+    }
+
+    if (odoDateFrom && (!itemDate || itemDate < odoDateFrom)) {
+      return false;
+    }
+
+    if (odoDateTo && (!itemDate || itemDate > odoDateTo)) {
+      return false;
     }
 
     return true;
@@ -1215,6 +1342,103 @@ export default function App() {
     const dateStamp = getTodayDateStr();
     const suffix = getFilteredFuelFileSuffix();
     triggerFileDownload(blob, `fuel-logs${suffix}-${dateStamp}.xls`);
+  };
+
+  const buildOdometerExportRows = (rowsToExport) =>
+    rowsToExport.map((r) => {
+      const v = vehicleById.get(String(r.vehicle_id));
+      const rawDate = r.reading_date
+        ? String(r.reading_date).slice(0, 10)
+        : r.reading_month || '';
+
+      return {
+        'Reading Date': rawDate,
+        Month: r.reading_month || rawDate.slice(0, 7),
+        'Plate Number': v ? v.plateNumber : String(r.vehicle_id || ''),
+        'Make & Model': v ? v.makeModel : '',
+        'Allocated Operation': v?.allocatedOperation || '',
+        'Odometer (km)': Number(r.odometer_km || 0),
+        'Submitted By': r.submitted_by_name || '-',
+        Notes: r.notes || '',
+      };
+    });
+
+  const getFilteredOdometerFileSuffix = () => {
+    const parts = [];
+    if (odoVehicleFilter !== 'All') {
+      const v = vehicleById.get(String(odoVehicleFilter));
+      if (v?.plateNumber) {
+        parts.push(v.plateNumber.replace(/[^a-z0-9]+/gi, '-'));
+      }
+    }
+    if (odoDateFrom || odoDateTo) {
+      parts.push(`${odoDateFrom || 'start'}_to_${odoDateTo || 'end'}`);
+    }
+    return parts.length > 0 ? `-${parts.join('_')}` : '';
+  };
+
+  const handleDownloadOdometerCSV = () => {
+    if (filteredOdometerReadings.length === 0) return;
+    const rows = buildOdometerExportRows(filteredOdometerReadings);
+    const csvLines = [
+      ODOMETER_EXPORT_HEADERS.map(escapeCsvCell).join(','),
+      ...rows.map((row) =>
+        ODOMETER_EXPORT_HEADERS.map((h) => escapeCsvCell(row[h])).join(',')
+      ),
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const dateStamp = getTodayDateStr();
+    const suffix = getFilteredOdometerFileSuffix();
+    triggerFileDownload(blob, `odometer-readings${suffix}-${dateStamp}.csv`);
+  };
+
+  const handleDownloadOdometerExcel = () => {
+    if (filteredOdometerReadings.length === 0) return;
+    const rows = buildOdometerExportRows(filteredOdometerReadings);
+
+    const headerHtml = ODOMETER_EXPORT_HEADERS.map(
+      (h) =>
+        `<th style="background:#e2e8f0;font-weight:bold;border:1px solid #cbd5e1;padding:6px;">${escapeHtmlCell(
+          h
+        )}</th>`
+    ).join('');
+
+    const bodyHtml = rows
+      .map(
+        (row) =>
+          `<tr>${ODOMETER_EXPORT_HEADERS.map(
+            (h) =>
+              `<td style="border:1px solid #cbd5e1;padding:6px;">${escapeHtmlCell(
+                row[h]
+              )}</td>`
+          ).join('')}</tr>`
+      )
+      .join('');
+
+    const htmlDoc = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office"
+            xmlns:x="urn:schemas-microsoft-com:office:excel"
+            xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta charset="UTF-8" />
+        </head>
+        <body>
+          <table>
+            <thead><tr>${headerHtml}</tr></thead>
+            <tbody>${bodyHtml}</tbody>
+          </table>
+        </body>
+      </html>
+    `;
+
+    const blob = new Blob(['\uFEFF' + htmlDoc], {
+      type: 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    const dateStamp = getTodayDateStr();
+    const suffix = getFilteredOdometerFileSuffix();
+    triggerFileDownload(blob, `odometer-readings${suffix}-${dateStamp}.xls`);
   };
 
   const handleDownloadTemplate = () => {
@@ -2177,13 +2401,160 @@ export default function App() {
                         <th style={styles.th}>Cost</th>
                         <th style={styles.th}>Odometer (km)</th>
                         <th style={styles.th}>Station / Notes</th>
-                        {canDeleteAny && <th style={styles.th}>Actions</th>}
+                        {(canEditFuel || canDeleteAny) && (
+                          <th style={styles.th}>Actions</th>
+                        )}
                       </tr>
                     </thead>
                     <tbody>
                       {filteredFuelLogs.map((item) => {
                         const v = vehicleById.get(String(item.vehicle_id));
                         const recordedStamp = item.logged_at || item.created_at;
+                        const isEditingRow =
+                          canEditFuel && editingFuelId === item.id;
+
+                        if (isEditingRow) {
+                          return (
+                            <tr
+                              key={item.id}
+                              style={{ backgroundColor: '#f8fafc' }}
+                            >
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  type="date"
+                                  value={fuelEditForm.fuelDate}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      fuelDate: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                {recordedStamp
+                                  ? formatDateTime(recordedStamp)
+                                  : '-'}
+                              </td>
+                              <td style={styles.td}>
+                                {item.submitted_by_email || '-'}
+                              </td>
+                              <td style={styles.td}>
+                                <select
+                                  style={styles.input}
+                                  value={fuelEditForm.vehicleId}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      vehicleId: e.target.value,
+                                    }))
+                                  }
+                                >
+                                  {vehicles.map((veh) => (
+                                    <option key={veh.id} value={String(veh.id)}>
+                                      {veh.plateNumber} ({veh.makeModel})
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td style={styles.td}>
+                                {vehicleById.get(String(fuelEditForm.vehicleId))
+                                  ?.allocatedOperation || '-'}
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  value={fuelEditForm.hireDetails}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      hireDetails: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Hire details"
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={{ ...styles.input, width: '90px' }}
+                                  type="number"
+                                  step="0.01"
+                                  min="0.01"
+                                  value={fuelEditForm.liters}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      liters: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={{ ...styles.input, width: '100px' }}
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={fuelEditForm.cost}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      cost: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={{ ...styles.input, width: '100px' }}
+                                  type="number"
+                                  step="0.1"
+                                  value={fuelEditForm.odometerKm}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      odometerKm: e.target.value,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <input
+                                  style={styles.input}
+                                  value={fuelEditForm.stationOrNotes}
+                                  onChange={(e) =>
+                                    setFuelEditForm((prev) => ({
+                                      ...prev,
+                                      stationOrNotes: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Station / notes"
+                                />
+                              </td>
+                              <td style={styles.td}>
+                                <div style={styles.rowActions}>
+                                  <button
+                                    type="button"
+                                    onClick={handleUpdateFuelLog}
+                                    style={styles.primaryBtn}
+                                    disabled={fuelUpdating}
+                                  >
+                                    {fuelUpdating ? 'Saving...' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleCancelEditFuelLog}
+                                    style={styles.secondaryBtn}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
                         return (
                           <tr key={item.id}>
                             <td style={styles.td}>
@@ -2220,15 +2591,30 @@ export default function App() {
                             <td style={styles.td}>
                               {item.station_or_notes || '-'}
                             </td>
-                            {canDeleteAny && (
+                            {(canEditFuel || canDeleteAny) && (
                               <td style={styles.td}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteFuelLog(item.id)}
-                                  style={styles.deleteBtn}
-                                >
-                                  Delete
-                                </button>
+                                <div style={styles.rowActions}>
+                                  {canEditFuel && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleStartEditFuelLog(item)
+                                      }
+                                      style={styles.editBtn}
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                  {canDeleteAny && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteFuelLog(item.id)}
+                                      style={styles.deleteBtn}
+                                    >
+                                      Delete
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             )}
                           </tr>
@@ -2351,11 +2737,105 @@ export default function App() {
               </form>
             )}
 
+            <div style={styles.filterBar}>
+              <div style={styles.field}>
+                <label style={styles.label}>Vehicle Number</label>
+                <select
+                  style={styles.input}
+                  value={odoVehicleFilter}
+                  onChange={(e) => setOdoVehicleFilter(e.target.value)}
+                >
+                  <option value="All">All Vehicles</option>
+                  {vehicles.map((v) => (
+                    <option key={v.id} value={String(v.id)}>
+                      {v.plateNumber} ({v.makeModel})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>From Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  value={odoDateFrom}
+                  onChange={(e) => setOdoDateFrom(e.target.value)}
+                />
+              </div>
+
+              <div style={styles.field}>
+                <label style={styles.label}>To Date</label>
+                <input
+                  style={styles.input}
+                  type="date"
+                  value={odoDateTo}
+                  onChange={(e) => setOdoDateTo(e.target.value)}
+                />
+              </div>
+            </div>
+
             <div style={styles.card}>
-              <h2 style={styles.sectionTitle}>Monthly Odometer Readings</h2>
-              {odometerReadings.length === 0 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  marginBottom: '16px',
+                }}
+              >
+                <h2 style={{ ...styles.sectionTitle, margin: 0 }}>
+                  Monthly Odometer Readings ({filteredOdometerReadings.length})
+                </h2>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    alignItems: 'center',
+                  }}
+                >
+                  {(odoVehicleFilter !== 'All' ||
+                    odoDateFrom ||
+                    odoDateTo) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOdoVehicleFilter('All');
+                        setOdoDateFrom('');
+                        setOdoDateTo('');
+                      }}
+                      style={styles.secondaryBtn}
+                    >
+                      Clear Filters
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadOdometerCSV}
+                    style={{ ...styles.secondaryBtn, ...styles.iconBtn }}
+                    disabled={filteredOdometerReadings.length === 0}
+                  >
+                    <DownloadIcon />
+                    <span>Download Odometer CSV</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadOdometerExcel}
+                    style={{ ...styles.excelBtn, ...styles.iconBtn }}
+                    disabled={filteredOdometerReadings.length === 0}
+                  >
+                    <DownloadIcon />
+                    <span>Download Odometer Excel (.xls)</span>
+                  </button>
+                </div>
+              </div>
+
+              {filteredOdometerReadings.length === 0 ? (
                 <p style={styles.emptyText}>
-                  No monthly odometer readings submitted yet.
+                  No monthly odometer readings match the selected filters.
                 </p>
               ) : (
                 <div style={styles.tableWrap}>
@@ -2371,7 +2851,7 @@ export default function App() {
                       </tr>
                     </thead>
                     <tbody>
-                      {odometerReadings.map((r) => {
+                      {filteredOdometerReadings.map((r) => {
                         const v = vehicleById.get(String(r.vehicle_id));
                         return (
                           <tr key={r.id}>
