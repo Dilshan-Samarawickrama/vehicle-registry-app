@@ -17,10 +17,29 @@ const EXPORT_HEADERS = [
   'Added Date',
 ];
 
+const FUEL_EXPORT_HEADERS = [
+  'Refill Date',
+  'Recorded Date & Time',
+  'Submitted By',
+  'Plate Number',
+  'Make & Model',
+  'Hire Details',
+  'Liters',
+  'Cost',
+  'Odometer (km)',
+  'Station / Notes',
+];
+
 function formatDisplayDate(dateStr) {
   if (!dateStr) return '';
   const d = new Date(`${String(dateStr).slice(0, 10)}T00:00:00`);
   return Number.isNaN(d.getTime()) ? String(dateStr) : d.toLocaleDateString();
+}
+
+function formatDateTime(dateTimeStr) {
+  if (!dateTimeStr) return '';
+  const d = new Date(dateTimeStr);
+  return Number.isNaN(d.getTime()) ? String(dateTimeStr) : d.toLocaleString();
 }
 
 function getCurrentMonthYm() {
@@ -350,6 +369,7 @@ const emptyForm = {
 const emptyFuelForm = {
   vehicleId: '',
   fuelDate: new Date().toISOString().slice(0, 10),
+  hireDetails: '',
   liters: '',
   cost: '',
   odometerKm: '',
@@ -752,15 +772,21 @@ export default function App() {
 
     setFuelSubmitting(true);
     try {
+      const nowIso = new Date().toISOString();
+      const submitterEmail = session?.user?.email || '';
+
       const payload = {
         vehicle_id: vid,
-        fuel_date: fuelForm.fuelDate || new Date().toISOString().slice(0, 10),
+        fuel_date: fuelForm.fuelDate || nowIso.slice(0, 10),
+        hire_details: fuelForm.hireDetails.trim() || null,
         liters: litersNum,
         cost: Number.isNaN(costNum) ? 0 : costNum,
         odometer_km:
           fuelForm.odometerKm !== '' ? Number(fuelForm.odometerKm) : null,
         station_or_notes: fuelForm.stationOrNotes.trim() || null,
         logged_by: session?.user?.id || null,
+        submitted_by_email: submitterEmail,
+        logged_at: nowIso,
       };
 
       const { data, error } = await supabase
@@ -774,7 +800,13 @@ export default function App() {
         return;
       }
 
-      setFuelLogs((prev) => [data, ...prev]);
+      const enrichedRow = {
+        ...data,
+        submitted_by_email: data.submitted_by_email || submitterEmail,
+        logged_at: data.logged_at || data.created_at || nowIso,
+      };
+
+      setFuelLogs((prev) => [enrichedRow, ...prev]);
       setFuelForm((prev) => ({
         ...emptyFuelForm,
         vehicleId: prev.vehicleId,
@@ -972,6 +1004,87 @@ export default function App() {
     });
     const dateStamp = new Date().toISOString().slice(0, 10);
     triggerFileDownload(blob, `vehicle-registry-${dateStamp}.xls`);
+  };
+
+  const buildFuelExportRows = () =>
+    fuelLogs.map((item) => {
+      const v = vehicleById.get(String(item.vehicle_id));
+      const recordedStamp = item.logged_at || item.created_at || '';
+      return {
+        'Refill Date': item.fuel_date || '',
+        'Recorded Date & Time': formatDateTime(recordedStamp),
+        'Submitted By':
+          item.submitted_by_email || session?.user?.email || '-',
+        'Plate Number': v ? v.plateNumber : String(item.vehicle_id || ''),
+        'Make & Model': v ? v.makeModel : '',
+        'Hire Details': item.hire_details || '',
+        Liters: Number(item.liters || 0).toFixed(2),
+        Cost: Number(item.cost || 0).toFixed(2),
+        'Odometer (km)': item.odometer_km ?? '',
+        'Station / Notes': item.station_or_notes || '',
+      };
+    });
+
+  const handleDownloadFuelCSV = () => {
+    if (fuelLogs.length === 0) return;
+    const rows = buildFuelExportRows();
+    const csvLines = [
+      FUEL_EXPORT_HEADERS.map(escapeCsvCell).join(','),
+      ...rows.map((row) =>
+        FUEL_EXPORT_HEADERS.map((h) => escapeCsvCell(row[h])).join(',')
+      ),
+    ];
+    const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(blob, `fuel-logs-${dateStamp}.csv`);
+  };
+
+  const handleDownloadFuelExcel = () => {
+    if (fuelLogs.length === 0) return;
+    const rows = buildFuelExportRows();
+
+    const headerHtml = FUEL_EXPORT_HEADERS.map(
+      (h) =>
+        `<th style="background:#e2e8f0;font-weight:bold;border:1px solid #cbd5e1;padding:6px;">${escapeHtmlCell(
+          h
+        )}</th>`
+    ).join('');
+
+    const bodyHtml = rows
+      .map(
+        (row) =>
+          `<tr>${FUEL_EXPORT_HEADERS.map(
+            (h) =>
+              `<td style="border:1px solid #cbd5e1;padding:6px;">${escapeHtmlCell(
+                row[h]
+              )}</td>`
+          ).join('')}</tr>`
+      )
+      .join('');
+
+    const htmlDoc = `
+      <html xmlns:o="urn:schemas-microsoft-com:office:office"
+            xmlns:x="urn:schemas-microsoft-com:office:excel"
+            xmlns="http://www.w3.org/TR/REC-html40">
+        <head>
+          <meta charset="UTF-8" />
+        </head>
+        <body>
+          <table>
+            <thead><tr>${headerHtml}</tr></thead>
+            <tbody>${bodyHtml}</tbody>
+          </table>
+        </body>
+      </html>
+    `;
+
+    const blob = new Blob(['\uFEFF' + htmlDoc], {
+      type: 'application/vnd.ms-excel;charset=utf-8;',
+    });
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    triggerFileDownload(blob, `fuel-logs-${dateStamp}.xls`);
   };
 
   const handleDownloadTemplate = () => {
@@ -1683,6 +1796,21 @@ export default function App() {
                   </div>
 
                   <div style={styles.field}>
+                    <label style={styles.label}>Hire Details</label>
+                    <input
+                      style={styles.input}
+                      placeholder="e.g., Hire #104 - Colombo to Galle"
+                      value={fuelForm.hireDetails}
+                      onChange={(e) =>
+                        setFuelForm((prev) => ({
+                          ...prev,
+                          hireDetails: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
+
+                  <div style={styles.field}>
                     <label style={styles.label}>Liters *</label>
                     <input
                       style={styles.input}
@@ -1766,10 +1894,40 @@ export default function App() {
             )}
 
             <div style={styles.card}>
-              <h2 style={styles.sectionTitle}>
-                Fuel Logs ({totalFuelLiters.toFixed(2)} L | Total Cost:{' '}
-                {totalFuelCost.toFixed(2)})
-              </h2>
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  marginBottom: '16px',
+                }}
+              >
+                <h2 style={{ ...styles.sectionTitle, margin: 0 }}>
+                  Fuel Logs ({totalFuelLiters.toFixed(2)} L | Total Cost:{' '}
+                  {totalFuelCost.toFixed(2)})
+                </h2>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={handleDownloadFuelCSV}
+                    style={styles.secondaryBtn}
+                    disabled={fuelLogs.length === 0}
+                  >
+                    Download Fuel CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadFuelExcel}
+                    style={styles.excelBtn}
+                    disabled={fuelLogs.length === 0}
+                  >
+                    Download Fuel Excel (.xls)
+                  </button>
+                </div>
+              </div>
+
               {fuelLogs.length === 0 ? (
                 <p style={styles.emptyText}>No fuel logs recorded yet.</p>
               ) : (
@@ -1777,8 +1935,11 @@ export default function App() {
                   <table style={styles.table}>
                     <thead>
                       <tr>
-                        <th style={styles.th}>Date</th>
+                        <th style={styles.th}>Refill Date</th>
+                        <th style={styles.th}>Recorded At</th>
+                        <th style={styles.th}>Submitted By</th>
                         <th style={styles.th}>Vehicle</th>
+                        <th style={styles.th}>Hire Details</th>
                         <th style={styles.th}>Liters</th>
                         <th style={styles.th}>Cost</th>
                         <th style={styles.th}>Odometer (km)</th>
@@ -1789,15 +1950,27 @@ export default function App() {
                     <tbody>
                       {fuelLogs.map((item) => {
                         const v = vehicleById.get(String(item.vehicle_id));
+                        const recordedStamp = item.logged_at || item.created_at;
                         return (
                           <tr key={item.id}>
                             <td style={styles.td}>
                               {formatDisplayDate(item.fuel_date)}
                             </td>
                             <td style={styles.td}>
+                              {recordedStamp
+                                ? formatDateTime(recordedStamp)
+                                : '-'}
+                            </td>
+                            <td style={styles.td}>
+                              {item.submitted_by_email || '-'}
+                            </td>
+                            <td style={styles.td}>
                               {v
                                 ? `${v.plateNumber} (${v.makeModel})`
                                 : item.vehicle_id}
+                            </td>
+                            <td style={styles.td}>
+                              {item.hire_details || '-'}
                             </td>
                             <td style={styles.td}>
                               {Number(item.liters || 0).toFixed(2)} L
