@@ -1008,11 +1008,22 @@ export default function App() {
       return;
     }
 
+    const selectedVehicle = vehicles.find((v) => String(v.id) === vid);
+    const plateStr = String(selectedVehicle?.plateNumber || '')
+      .trim()
+      .toUpperCase();
+
+    if (!plateStr) {
+      alert('Could not determine the vehicle plate number.');
+      return;
+    }
+
     setOdoSubmitting(true);
     try {
       const submitterEmail = session?.user?.email || '';
       const payload = {
         vehicle_id: vid,
+        plate_number: plateStr,
         reading_date: dateStr,
         reading_month: dateStr.slice(0, 7),
         odometer_km: kmNum,
@@ -1033,6 +1044,7 @@ export default function App() {
 
       const enrichedRow = {
         ...data,
+        plate_number: data.plate_number || plateStr,
         submitted_by_name: data.submitted_by_name || submitterEmail,
       };
 
@@ -1354,7 +1366,9 @@ export default function App() {
       return {
         'Reading Date': rawDate,
         Month: r.reading_month || rawDate.slice(0, 7),
-        'Plate Number': v ? v.plateNumber : String(r.vehicle_id || ''),
+        'Plate Number': v
+          ? v.plateNumber
+          : r.plate_number || String(r.vehicle_id || ''),
         'Make & Model': v ? v.makeModel : '',
         'Allocated Operation': v?.allocatedOperation || '',
         'Odometer (km)': Number(r.odometer_km || 0),
@@ -2865,7 +2879,7 @@ export default function App() {
                             <td style={styles.td}>
                               {v
                                 ? `${v.plateNumber} (${v.makeModel})`
-                                : r.vehicle_id}
+                                : r.plate_number || r.vehicle_id}
                             </td>
                             <td style={styles.td}>
                               {Number(r.odometer_km || 0).toLocaleString()} km
