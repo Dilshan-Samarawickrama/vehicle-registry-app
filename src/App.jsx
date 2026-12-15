@@ -2319,6 +2319,8 @@ export default function App() {
             canManage={canManageVehicles}
             canDelete={canDeleteAny}
             styles={styles}
+            getExpiryStatus={getExpiryStatus}
+            getToneStyle={getToneStyle}
           />
         )}
 
