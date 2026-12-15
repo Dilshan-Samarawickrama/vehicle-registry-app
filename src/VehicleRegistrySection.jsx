@@ -3,7 +3,7 @@ import { supabase } from './supabaseClient';
 
 export const VEHICLE_FIELDS = [
   { key: 'plate_number', label: 'Plate Number', type: 'text', placeholder: 'e.g., WP CAA-1234', required: true },
-  { key: 'vehicle_type', label: 'Vehicle Type', type: 'select', options: ['Truck','Tipper','24ft Lorry','20ft Lorry','16.5 Lorry','14.5 Lorry','10.5 Lorry','Prime Mover','Trailer','6W Bowser','10W Bowser','Folk Lift','Wheel Loader','Van','Car','Bus','Motorcycle','Three-Wheeler','Other'] },
+  { key: 'vehicle_type', label: 'Vehicle Type', type: 'select', options: ['24ft Lorry', '20ft Lorry', '16.5 Lorry', '14.5 Lorry', '10.5 Lorry', 'Prime Mover', 'Trailer', 'Folk Lift', 'Wheel Loader', 'Van', 'Car', 'Bus', 'Motorcycle', 'Other', '6W Tanker', '10W Tanker'] },
   { key: 'make', label: 'Make', type: 'text', placeholder: 'e.g., Toyota' },
   { key: 'model', label: 'Model', type: 'text', placeholder: 'e.g., Hilux' },
   { key: 'year', label: 'Year', type: 'number', placeholder: 'e.g., 2022' },
@@ -21,7 +21,7 @@ export const VEHICLE_STATUS_OPTIONS = ['Active', 'In Maintenance', 'Inactive'];
 
 export const EMPTY_VEHICLE_FORM = {
   plate_number: '',
-  vehicle_type: 'Truck',
+  vehicle_type: '24ft Lorry',
   make: '',
   model: '',
   year: '',
@@ -93,7 +93,7 @@ export function mapDbRowToVehicle(row) {
   return {
     id: row.id,
     plate_number: row.plate_number || '',
-    vehicle_type: row.vehicle_type || 'Truck',
+    vehicle_type: row.vehicle_type || '24ft Lorry',
     make: row.make || '',
     model: row.model || '',
     year: row.year ? String(row.year) : '',
@@ -122,7 +122,7 @@ export function buildVehiclePayload(formData) {
 
   return {
     plate_number: String(formData.plate_number || '').trim().toUpperCase(),
-    vehicle_type: String(formData.vehicle_type || 'Truck').trim(),
+    vehicle_type: String(formData.vehicle_type || '24ft Lorry').trim(),
     make: String(formData.make || '').trim() || null,
     model: String(formData.model || '').trim() || null,
     year: String(formData.year || '').trim() || null,
