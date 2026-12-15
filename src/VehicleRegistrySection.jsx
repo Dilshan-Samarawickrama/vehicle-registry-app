@@ -3,7 +3,7 @@ import { supabase } from './supabaseClient';
 
 export const VEHICLE_FIELDS = [
   { key: 'plate_number', label: 'Plate Number', type: 'text', placeholder: 'e.g., WP CAA-1234', required: true },
-  { key: 'vehicle_type', label: 'Vehicle Type', type: 'select', options: ['Truck', 'Van', 'Car', 'Bus', 'Motorcycle', 'Three-Wheeler', 'Other'] },
+  { key: 'vehicle_type', label: 'Vehicle Type', type: 'select', options: ['Truck','Tipper','24ft Lorry','20ft Lorry','16.5 Lorry','14.5 Lorry','10.5 Lorry','Prime Mover','Trailer','6W Bowser','10W Bowser','Folk Lift','Wheel Loader','Van','Car','Bus','Motorcycle','Three-Wheeler','Other'] },
   { key: 'make', label: 'Make', type: 'text', placeholder: 'e.g., Toyota' },
   { key: 'model', label: 'Model', type: 'text', placeholder: 'e.g., Hilux' },
   { key: 'year', label: 'Year', type: 'number', placeholder: 'e.g., 2022' },
